@@ -49,6 +49,8 @@ if (-not $ShortcutOnly -and $existing -and $existing.GetValue('') -notmatch [reg
 }
 if (-not $PSCmdlet.ShouldProcess($projectRoot, 'Create KeePass Sync shortcuts and requested file association')) { return }
 if (-not $ShortcutOnly) {
+    $applications = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\RegisteredApplications')
+    $applications.Dispose()
     $registered = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\RegisteredApplications' -Name KeePassSync -ErrorAction SilentlyContinue
     if ($registered -and $registered -ne 'Software\KeePassSync\Capabilities') { throw 'The name KeePassSync is already registered.' }
     $backup = Join-Path $env:LOCALAPPDATA "KeePassSync\Registry\$([guid]::NewGuid())"

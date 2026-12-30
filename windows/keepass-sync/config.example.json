@@ -4,7 +4,7 @@
   "SkipCertificateCheck": false,
   "RemoteFile": "webdav:/keepass/vault.kdbx",
   "MergeGuideUrl": "https://support.keepassium.com/de/kb/database-merge/",
-  "LocalDatabase": "%USERPROFILE%\\Documents\\KeePass\\vault.kdbx",
+  "LocalDatabase": "%USERPROFILE%\\Desktop\\vault.kdbx",
   "ICloudDatabase": "",
   "KeePassExe": "%ProgramFiles%\\KeePassXC\\KeePassXC.exe",
   "RcloneExe": "rclone.exe",

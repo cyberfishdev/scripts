@@ -111,7 +111,7 @@ function ConvertTo-WindowsArgument {
 function Start-ScriptProcess {
     param([string] $Script, [string[]] $Arguments, [bool] $Visible)
     $hostPath = Join-Path $PSHOME 'pwsh.exe'
-    $allArguments = @('-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'RemoteSigned')
+    $allArguments = @('-NoLogo', '-NoProfile', '-STA')
     if (-not $Visible) { $allArguments += '-NonInteractive' }
     $allArguments += @('-File', $Script) + $Arguments
     $quoted = ($allArguments | ForEach-Object { ConvertTo-WindowsArgument $_ }) -join ' '

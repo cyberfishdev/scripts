@@ -33,11 +33,11 @@ if /i "%~1"=="uninstall" goto uninstall
 set "DEPLOY=%~dp0deploy.ps1"
 if exist "%LOCALAPPDATA%\KeePassSync\App\install\deploy.ps1" set "DEPLOY=%LOCALAPPDATA%\KeePassSync\App\install\deploy.ps1"
 for %%I in ("%~dp0..") do set "SOURCE=%%~fI"
-"%PWSH%" -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $entry=$env:DEPLOY; $source=$env:SOURCE; $files=@($entry,(Join-Path $source 'install\install.ps1'),(Join-Path $source 'install\sign.ps1'),(Join-Path $source 'install\integrity.ps1'),(Join-Path $source 'install\helper.ps1'),(Join-Path $source 'scripts\helper.ps1'),(Join-Path $source 'scripts\sync.ps1'),(Join-Path $source 'scripts\webdav.ps1'),(Join-Path $source 'launcher.ps1')); $blocked=@($files | Where-Object { Test-Path -LiteralPath $_ -and (Get-Item -LiteralPath $_ -Stream Zone.Identifier -ErrorAction SilentlyContinue) }); if ($blocked.Count) { Write-Host 'Windows marked these scripts as downloaded:'; $blocked | ForEach-Object { Write-Host $_ }; if ((Read-Host 'Review the files, then type UNBLOCK to remove these download marks. Enter cancels') -cne 'UNBLOCK') { exit 1 }; Unblock-File -LiteralPath $blocked }; & $entry -Source $source"
+"%PWSH%" -NoLogo -NoProfile -STA -Command "$ErrorActionPreference='Stop'; $entry=$env:DEPLOY; $source=$env:SOURCE; $files=@($entry,(Join-Path $source 'install\install.ps1'),(Join-Path $source 'install\sign.ps1'),(Join-Path $source 'install\integrity.ps1'),(Join-Path $source 'install\helper.ps1'),(Join-Path $source 'scripts\helper.ps1'),(Join-Path $source 'scripts\sync.ps1'),(Join-Path $source 'scripts\webdav.ps1'),(Join-Path $source 'launcher.ps1')); $blocked=@($files | Where-Object { (Test-Path -LiteralPath $_) -and (Get-Item -LiteralPath $_ -Stream Zone.Identifier -ErrorAction SilentlyContinue) }); if ($blocked.Count) { Write-Host 'Windows marked these scripts as downloaded:'; $blocked | ForEach-Object { Write-Host $_ }; if ((Read-Host 'Review the files, then type UNBLOCK to remove these download marks. Enter cancels') -cne 'UNBLOCK') { exit 1 }; Unblock-File -LiteralPath $blocked }; & $entry -Source $source"
 if errorlevel 1 goto failed
 exit /b 0
 :uninstall
-"%PWSH%" -NoLogo -NoProfile -STA -ExecutionPolicy RemoteSigned -File "%~dp0uninstall.ps1" -Gui
+"%PWSH%" -NoLogo -NoProfile -STA -File "%~dp0uninstall.ps1" -Gui
 if errorlevel 1 pause
 exit /b
 :findPowerShell

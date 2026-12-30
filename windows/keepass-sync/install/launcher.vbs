@@ -37,7 +37,7 @@ If Not Supported(pwsh) Then
     MsgBox "PowerShell 7 missing. Run install.cmd again.", 48, "KeePass Sync"
     WScript.Quit 1
 End If
-command = """" & pwsh & """ -NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File """ & root & "\launcher.ps1"""
+command = """" & pwsh & """ -NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -File """ & root & "\launcher.ps1"""
 If WScript.Arguments.Count > 0 Then
     argument = WScript.Arguments(0)
     If InStr(argument, """") Or InStr(argument, "%") Then WScript.Quit 1

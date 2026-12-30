@@ -15,6 +15,10 @@ This is a small powershell wrapper script, that syncs before opening and after c
    offers to install it for your account. KeePassXC and rclone can also be
    installed with WinGet. No administrator rights are needed. The shortcut needs
    Windows Script Host with VBScript. No permanent policy change is made.
+   To run setup directly from PowerShell 7, use
+   `pwsh -NoProfile -File .\install\deploy.ps1 -Source (Get-Location).Path`.
+   If Windows blocks downloaded scripts, review the project first, then run
+   `Get-ChildItem -Recurse -Filter *.ps1 | Unblock-File` from its folder.
 3. Choose the local file and your rclone path, e.g. `webdav:/keepass/vault.kdbx`.
    Use **rclone config** to create a WebDAV remote if needed. Leave the config
    path empty for rclone's default or select an existing rclone.conf. Leave iCloud

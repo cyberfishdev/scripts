@@ -535,9 +535,6 @@ function Sync-Database {
                 $script:baselineHash = $remote.Hash
             }
             'Push' {
-                if (-not $remote) {
-                    if ($RetryUpload -or -not (Confirm-SyncAction 'ConfirmUpload')) { return 'Cancelled' }
-                }
                 Save-DatabaseBackup -Source $Snapshot -Kind local
                 if ($remote) { Save-DatabaseBackup -Source $remoteFileSnapshot -Kind server }
                 Send-Database $Snapshot $remote
