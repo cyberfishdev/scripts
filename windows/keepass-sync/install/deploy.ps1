@@ -4,7 +4,7 @@ param([string] $Source = (Split-Path -Parent $PSScriptRoot), [switch] $CopyPacka
 $ErrorActionPreference = 'Stop'
 $programs = [Environment]::GetFolderPath('ProgramFiles')
 $target = Join-Path $programs 'KeePass Sync'
-$pwsh = Join-Path $programs 'PowerShell\7\pwsh.exe'
+$pwsh = Join-Path $PSHOME 'pwsh.exe'
 $admin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 . (Join-Path $PSScriptRoot 'integrity.ps1')
 
@@ -30,6 +30,9 @@ if ($RemoveShared) {
 if (-not $CopyPackage) {
     if ($admin) { throw 'Start setup without administrator rights. Only copying the package requires elevation.' }
     if ($Source -ne $target) {
+        if ((Split-Path -Parent $PSHOME) -ne (Join-Path $programs 'PowerShell')) {
+            throw 'Run install.cmd with PowerShell installed under Program Files\PowerShell.'
+        }
         if ([IO.Directory]::Exists($target) -and -not [IO.File]::Exists((Join-Path $Source 'package.sig'))) {
             throw 'Update is unsigned. Sign the reviewed source first with install\sign.ps1.'
         }

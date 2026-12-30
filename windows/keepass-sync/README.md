@@ -11,18 +11,21 @@ This is a small powershell wrapper script, that syncs before opening and after c
 1. Close KeePassXC. Review the source before running it. For a trusted ZIP
    marked as downloaded, unblock the ZIP in Properties before extracting.
 2. Run `install\install.cmd` as your normal user. For an unsigned first install,
-   review the listed files and type `SIGNIEREN` to sign them locally. Approve
+   review the listed files and type `SIGN` to sign them locally. Approve
    UAC to install the shared package in `%ProgramFiles%\KeePass Sync`.
    User setup runs under the original account. Setup offers missing PowerShell
-   7.4+ (machine install), KeePassXC and rclone via WinGet. The shortcut needs
+   7.4+ (machine install), KeePassXC and rclone via WinGet. Setup checks
+   `%ProgramFiles%\PowerShell\7` and versioned `7.*` folders. A failed
+   version check stops setup. If only a per-user copy exists, setup asks
+   before installing a shared copy. The shortcut needs
    Windows Script Host with VBScript. No permanent policy change is made.
 3. Choose the local file and your rclone path, e.g. `webdav:/keepass/vault.kdbx`.
    Use **rclone config** to create a WebDAV remote if needed. Leave the config
    path empty for rclone's default or select an existing rclone.conf. Leave iCloud
    empty to disable backups to iCloud. For an encrypted rclone.conf, enter
-   its password once in **rclone.conf-Passwort**. Leave it blank to keep an
+   its password once in **rclone.conf password**. Leave it blank to keep an
    existing DPAPI file or use a plain configuration.
-4. Use **Verbindung testen** to check the download, then **Speichern**.
+4. Use **Test connection** to check the download, then **Save**.
    Check the remote and file path before
    confirming a first upload. Setup does not test write permission.
 5. Start **KeePass Sync.lnk**. If you selected registration, choose KeePass Sync
@@ -158,7 +161,7 @@ from an elevated PowerShell 7 window outside the installation directory.
 & "$env:ProgramFiles\KeePass Sync\install\deploy.ps1" -RemoveShared
 ```
 
-Type `ENTFERNEN` to confirm. The signing key remains in the original user's
+Type `REMOVE` to confirm. The signing key remains in the original user's
 key store. Unrelated files are retained.
 
 ## Checking older registrations

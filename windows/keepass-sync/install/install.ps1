@@ -14,7 +14,7 @@ $settings = Get-Content -LiteralPath (Join-Path $root 'config.example.json') -Ra
 $defaultsFile = $config
 if (-not [IO.File]::Exists($config) -and $SourceFolder -and $SourceFolder -ne $root) {
     $previous = Join-Path $SourceFolder 'config.json'
-    if ([IO.File]::Exists($previous) -and [Windows.Forms.MessageBox]::Show("Eigene bisherige Einstellungen übernehmen?`n$previous", 'KeePass Sync', 'YesNo', 'Question', 'Button2') -eq 'Yes') {
+    if ([IO.File]::Exists($previous) -and [Windows.Forms.MessageBox]::Show("Reuse your previous settings?`n$previous", 'KeePass Sync', 'YesNo', 'Question', 'Button2') -eq 'Yes') {
         $defaultsFile = $previous
     }
 }
@@ -32,13 +32,13 @@ foreach ($key in 'KeePassExe','LocalDatabase','ICloudDatabase','RcloneConfig','R
     $settings[$key] = Resolve-ConfigPath $settings[$key] $defaultsFolder
 }
 $rclone = Find-RcloneExe (Resolve-ConfigPath $settings.RcloneExe $defaultsFolder -Executable)
-if (-not $rclone -and [Windows.Forms.MessageBox]::Show('rclone wurde nicht gefunden. Jetzt über WinGet installieren?', 'KeePass Sync', 'YesNo', 'Question') -eq 'Yes') {
+if (-not $rclone -and [Windows.Forms.MessageBox]::Show('rclone was not found. Install it with WinGet now?', 'KeePass Sync', 'YesNo', 'Question') -eq 'Yes') {
     $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue
     if ($winget) {
         & $winget.Source install --id Rclone.Rclone --exact --source winget --accept-package-agreements --accept-source-agreements
         $rclone = Find-RcloneExe ''
     }
-    if (-not $rclone) { [void] [Windows.Forms.MessageBox]::Show('Bitte WinGet prüfen oder rclone.exe manuell auswählen.', 'KeePass Sync') }
+    if (-not $rclone) { [void] [Windows.Forms.MessageBox]::Show('Check WinGet or select rclone.exe manually.', 'KeePass Sync') }
 }
 if ($rclone) { $settings.RcloneExe = $rclone }
 $exe = Find-KeePassExe $settings.KeePassExe
@@ -47,24 +47,24 @@ if (-not $exe) {
         Select-Object -First 1 -ExpandProperty Source
 }
 if (-not $exe) {
-    $question = 'KeePassXC wurde nicht gefunden. Jetzt über WinGet installieren? Mit Nein kannst du eine vorhandene KeePassXC.exe auswählen.'
+    $question = 'KeePassXC was not found. Install it with WinGet now? Choose No to select an existing KeePassXC.exe.'
     if ([Windows.Forms.MessageBox]::Show($question, 'KeePass Sync', 'YesNo', 'Question') -eq 'Yes') {
         $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue
         if ($winget) {
             & $winget.Source install --id KeePassXCTeam.KeePassXC --exact --source winget --accept-package-agreements --accept-source-agreements
             $exe = Find-KeePassExe $settings.KeePassExe
             if (-not $exe) {
-                [void] [Windows.Forms.MessageBox]::Show("WinGet-Exit-Code $LASTEXITCODE. Bitte KeePassXC.exe manuell auswählen.", 'KeePass Sync')
+                [void] [Windows.Forms.MessageBox]::Show("WinGet exited with code $LASTEXITCODE. Select KeePassXC.exe manually.", 'KeePass Sync')
             }
         } else {
-            [void] [Windows.Forms.MessageBox]::Show('WinGet fehlt. Installiere den App-Installer aus dem Microsoft Store oder wähle KeePassXC.exe manuell aus.', 'KeePass Sync')
+            [void] [Windows.Forms.MessageBox]::Show('WinGet is missing. Install App Installer from the Microsoft Store or select KeePassXC.exe manually.', 'KeePass Sync')
         }
     }
 }
 if ($exe) { $settings.KeePassExe = $exe }
-Import-Language 'de'
+Import-Language 'en'
 $form = [Windows.Forms.Form]::new()
-$form.Text = 'KeePass Sync – Einrichtung'
+$form.Text = 'KeePass Sync Setup'
 $form.Icon = [Drawing.Icon]::new((Join-Path $root 'KeePassSync.ico'))
 $form.StartPosition = 'CenterScreen'
 $form.ClientSize = [Drawing.Size]::new(700, 568)
@@ -83,12 +83,12 @@ function Add-SetupControl($Type, $Text, $X, $Y, $Width, $Height = 26) {
 $fields = @{}
 $labels = [ordered]@{
     KeePassExe = 'KeePassXC.exe'
-    LocalDatabase = 'Lokale Datenbank'
-    ICloudDatabase = 'iCloud (leer = aus)'
+    LocalDatabase = 'Local database'
+    ICloudDatabase = 'iCloud (blank = off)'
     RcloneExe = 'rclone.exe'
     RcloneConfig = 'rclone.conf (optional)'
-    RclonePasswordFile = 'DPAPI-Datei (optional)'
-    RemoteFile = 'rclone-Dateipfad'
+    RclonePasswordFile = 'DPAPI file (optional)'
+    RemoteFile = 'rclone file path'
 }
 $y = 18
 foreach ($key in $labels.Keys) {
@@ -111,24 +111,24 @@ foreach ($key in $labels.Keys) {
     }
     $y += 36
 }
-$null = Add-SetupControl Label 'rclone.conf-Passwort' 16 273 155
+$null = Add-SetupControl Label 'rclone.conf password' 16 273 155
 $password = Add-SetupControl TextBox '' 176 270 450
 $password.UseSystemPasswordChar = $true
-$password.PlaceholderText = 'Speichern erstellt DPAPI-Datei · Leer = bisherige Datei nutzen'
-$null = Add-SetupControl Label 'Beispiel test:/path oder test:/keepass/vault.kdbx · Exakten Dateipfad angeben.' 16 308 670
-$null = Add-SetupControl Label 'WebDAV über „rclone config“ einrichten. HTTP überträgt Zugangsdaten ungeschützt.' 16 334 670
-$console = Add-SetupControl CheckBox 'Diagnosekonsole anzeigen' 16 362 300
+$password.PlaceholderText = 'Save creates a DPAPI file. Leave blank to reuse the existing file.'
+$null = Add-SetupControl Label 'Enter the exact file path, e.g. test:/path or test:/keepass/vault.kdbx.' 16 308 670
+$null = Add-SetupControl Label 'Set up WebDAV with rclone config. HTTP can expose credentials.' 16 334 670
+$console = Add-SetupControl CheckBox 'Show diagnostic console' 16 362 300
 $console.Checked = $settings.ShowConsole
-$english = Add-SetupControl CheckBox 'Englische Meldungen' 340 362 320
+$english = Add-SetupControl CheckBox 'English sync messages (off = German)' 340 362 320
 $english.Checked = $settings.Language -eq 'en'
-$desktop = Add-SetupControl CheckBox 'Desktop-Verknüpfung erstellen' 16 392 300
+$desktop = Add-SetupControl CheckBox 'Create desktop shortcut' 16 392 300
 $desktop.Checked = $true
-$register = Add-SetupControl CheckBox 'Für .kdbx registrieren' 340 392 320
+$register = Add-SetupControl CheckBox 'Register for .kdbx files' 340 392 320
 $register.Checked = $true
-$status = Add-SetupControl Label 'Beim Speichern wird die Verbindung geprüft. Es erfolgt kein Upload.' 16 433 664 52
-$check = Add-SetupControl Button 'Verbindung testen' 16 501 190 38
-$cancel = Add-SetupControl Button 'Abbrechen' 363 501 145 38
-$save = Add-SetupControl Button 'Speichern' 520 501 160 38
+$status = Add-SetupControl Label 'Saving tests the connection without uploading any files.' 16 433 664 52
+$check = Add-SetupControl Button 'Test connection' 16 501 190 38
+$cancel = Add-SetupControl Button 'Cancel' 363 501 145 38
+$save = Add-SetupControl Button 'Save' 520 501 160 38
 $configure = Add-SetupControl Button 'rclone config' 216 501 135 38
 $configure.Add_Click({
     try {
@@ -141,7 +141,7 @@ $configure.Add_Click({
         foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
         $process = [Diagnostics.Process]::Start($info)
         $process.Dispose()
-        $status.Text = 'Nach Abschluss von rclone config bitte die Verbindung testen.'
+        $status.Text = 'Test the connection after finishing rclone config.'
     } catch { $status.Text = Get-UserError $_.Exception }
 })
 $cancel.DialogResult = 'Cancel'
@@ -151,7 +151,7 @@ function Invoke-Setup([bool] $SaveChanges) {
     $createdPasswordFile = $null
     $save.Enabled = $check.Enabled = $false
     $form.UseWaitCursor = $true
-    $status.Text = 'Prüfe WebDAV …'
+    $status.Text = 'Checking WebDAV…'
     $status.Refresh()
     $temp = Join-Path ([IO.Path]::GetTempPath()) "KeePass-$([guid]::NewGuid()).kdbx"
     $staged = Join-Path $userFolder "config.setup-$([guid]::NewGuid()).json"
@@ -168,8 +168,8 @@ function Invoke-Setup([bool] $SaveChanges) {
         $connection = New-RcloneRemote $next
         if ($password.TextLength) { $connection.Environment.RCLONE_CONFIG_PASS = $password.Text }
         $remote = Receive-RcloneFile $connection $temp
-        $status.Text = if ($remote) { 'WebDAV-Datei lesbar. Schreibzugriff wurde nicht getestet.' }
-                       else { 'Remote-Datei fehlt. Adresse prüfen. Erster Upload nur nach Bestätigung.' }
+        $status.Text = if ($remote) { 'WebDAV file is readable. Write access was not tested.' }
+                       else { 'Remote file missing. Check the path. The first upload requires confirmation.' }
         $configPath = $next.RcloneConfig
         if (-not $configPath) {
             $location = Invoke-Rclone $connection @('config', 'file')
@@ -177,28 +177,28 @@ function Invoke-Setup([bool] $SaveChanges) {
         }
         $protection = Get-RcloneConfigStatus $configPath
         if ($password.TextLength -and $protection -ne 'Encrypted') {
-            throw 'Passwort nur für eine verschlüsselte rclone.conf eingeben. Verschlüsselung über „rclone config“ einrichten.'
+            throw 'Only enter a password for an encrypted rclone.conf. Enable encryption in rclone config.'
         }
         if ($protection -eq 'Plain') {
-            $status.Text += ' Achtung: rclone.conf ist unverschlüsselt.'
+            $status.Text += ' Warning! rclone.conf is unencrypted.'
             if ($SaveChanges) {
-                $warning = "Die rclone.conf ist unverschlüsselt. Wer sie lesen kann, kann Zugangsdaten auslesen. Über rclone config kannst du die Datei verschlüsseln. Trotzdem fortfahren?"
+                $warning = "Anyone who can read the unencrypted rclone.conf can recover your credentials. You can enable encryption in rclone config. Continue anyway?"
                 if ([Windows.Forms.MessageBox]::Show($form, $warning, 'KeePass Sync', 'YesNo', 'Warning', 'Button2') -ne 'Yes') { return }
             }
         } elseif ($protection -eq 'Encrypted') {
-            $status.Text += ' rclone.conf ist verschlüsselt.'
-        } else { $status.Text += ' Verschlüsselungsstatus unbekannt.' }
+            $status.Text += ' rclone.conf is encrypted.'
+        } else { $status.Text += ' Encryption status unknown.' }
         if (-not $SaveChanges) { return }
         foreach ($key in 'KeePassExe','LocalDatabase','ICloudDatabase') {
             $path = $fields[$key].Text.Trim().Trim('"')
-            if ($path -and $path -notmatch '^[A-Za-z]:[\\/]') { throw "Lokalen Pfad angeben – $key" }
+            if ($path -and $path -notmatch '^[A-Za-z]:[\\/]') { throw "Enter a local path for $key." }
             $next[$key] = Resolve-ConfigPath $path $userFolder
         }
         if ([IO.File]::Exists($next.LocalDatabase)) { Assert-DatabaseFile $next.LocalDatabase }
-        if (-not [IO.File]::Exists($next.KeePassExe)) { throw 'KeePassXC.exe auswählen.' }
-        if (-not $remote -and -not [IO.File]::Exists($next.LocalDatabase)) { throw 'Beide Datenbanken fehlen.' }
+        if (-not [IO.File]::Exists($next.KeePassExe)) { throw 'Select KeePassXC.exe.' }
+        if (-not $remote -and -not [IO.File]::Exists($next.LocalDatabase)) { throw 'Both the local and remote databases are missing.' }
         if ($next.ICloudDatabase -and -not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($next.ICloudDatabase))) {
-            throw 'iCloud-Ordner fehlt. Feld zum Deaktivieren leeren.'
+            throw 'The iCloud folder is missing. Clear the field to disable iCloud.'
         }
         $next.ShowConsole = $console.Checked
         $next.Language = if ($english.Checked) { 'en' } else { 'de' }
@@ -229,7 +229,7 @@ $check.Add_Click({ Invoke-Setup $false })
 $save.Add_Click({ Invoke-Setup $true })
 try {
     if ($form.ShowDialog() -eq 'OK') {
-        [void] [Windows.Forms.MessageBox]::Show("Einstellungen gespeichert. Starte KeePass Sync.lnk im Startmenü oder über die Desktop-Verknüpfung.", 'KeePass Sync')
+        [void] [Windows.Forms.MessageBox]::Show("Settings saved. Start KeePass Sync from the Start menu or desktop shortcut.", 'KeePass Sync')
         if (-not $register.Checked) { return }
         Start-Process 'ms-settings:defaultapps?registeredAppUser=KeePassSync'
     }

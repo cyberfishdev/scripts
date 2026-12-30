@@ -1,9 +1,30 @@
 Option Explicit
-Dim shell, files, root, pwsh, command, argument
+Dim shell, files, root, pwsh, command, argument, hosts, folder, candidate
 Set shell = CreateObject("WScript.Shell")
 Set files = CreateObject("Scripting.FileSystemObject")
 root = files.GetParentFolderName(files.GetParentFolderName(WScript.ScriptFullName))
-pwsh = files.GetParentFolderName(root) & "\PowerShell\7\pwsh.exe"
+hosts = files.GetParentFolderName(root) & "\PowerShell"
+Function Supported(path)
+    Supported = False
+    If files.FileExists(path) Then
+        Supported = (shell.Run("""" & path & """ -NoProfile -NonInteractive -Command ""if ($PSVersionTable.PSVersion.Major -lt 7 -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -lt 4)) { exit 1 }""", 0, True) = 0)
+    End If
+End Function
+
+pwsh = hosts & "\7\pwsh.exe"
+If files.FolderExists(hosts) Then
+    For Each folder In files.GetFolder(hosts).SubFolders
+        If Left(folder.Name, 2) = "7." Then
+            If Supported(pwsh) Then Exit For
+            pwsh = ""
+            candidate = folder.Path & "\pwsh.exe"
+            If Supported(candidate) Then
+                pwsh = candidate
+                Exit For
+            End If
+        End If
+    Next
+End If
 If Not files.FileExists(pwsh) Then
     MsgBox "PowerShell 7 missing. Run install.cmd again.", 48, "KeePass Sync"
     WScript.Quit 1

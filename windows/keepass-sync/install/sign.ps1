@@ -7,7 +7,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $bytes = Get-PackageBytes $root
 Write-Host "Package to sign: $root"
 $packageFiles | Write-Host
-if ((Read-Host 'Review the source, then type SIGN to continue. Press Enter to cancel') -cne 'SIGNIEREN') {
+if ((Read-Host 'Review the source, then type SIGN to continue. Press Enter to cancel') -cne 'SIGN') {
     throw 'Signing cancelled.'
 }
 $name = 'KeePassSync.PackageSigning.v1'
