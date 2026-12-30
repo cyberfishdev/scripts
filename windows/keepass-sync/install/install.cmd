@@ -21,7 +21,7 @@ for /f "delims=" %%W in ('where.exe $PATH:winget.exe 2^>nul') do if not defined 
 if not defined WINGET goto missing
 echo PowerShell 7.4 or newer is required.
 echo winget %PWSH_INSTALL_ARGS%
-choice /C YN /N /M "Install PowerShell for all users now? [Y/N] "
+choice /C YN /N /M "Install PowerShell for this user now? [Y/N] "
 if errorlevel 2 exit /b 1
 winget install --id Microsoft.PowerShell --scope user --exact --source winget --accept-package-agreements --accept-source-agreements
 if errorlevel 1 goto powerShellFailed

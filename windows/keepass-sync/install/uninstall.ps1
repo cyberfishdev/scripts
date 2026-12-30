@@ -67,5 +67,6 @@ if (-not $installed -and (Test-Path -LiteralPath $silentLauncher -PathType Leaf)
     $source = Get-Content -LiteralPath $silentLauncher -Raw
     if ($source -and $source.Contains('""' + $launcher + '""')) { Remove-Item -LiteralPath $silentLauncher }
 }
+if ($installed) { Remove-Item -LiteralPath $projectRoot -Recurse -Force }
 Write-Host 'Shortcuts removed. Settings, credentials and backups were kept.'
 if ($Gui) { [void] [Windows.Forms.MessageBox]::Show('Uninstall complete. Settings and your data were kept.', 'KeePass Sync') }

@@ -321,7 +321,7 @@ try {
     Assert ((Invoke-SessionSync) -eq 'Conflict') 'A legacy comparison file also keeps sync paused'
     Assert ((Get-DatabaseState $legacyCopy).Hash -eq (Get-DatabaseState $fakeRemote).Hash) 'A legacy comparison gets the current WebDAV contents'
     $legacyBackups = @(Get-ChildItem -LiteralPath (Get-BackupFolder) -Filter '*.kdbx' |
-        Get-FileHash | Where-Object Hash -eq $legacyHash)
+        Get-FileHash | Where-Object { $_.Hash -eq $legacyHash })
     Assert ($legacyBackups.Count -eq 1) 'Refreshing a legacy comparison preserves its original contents in a backup'
     Remove-Item -LiteralPath $script:comparisonFile -Force
     Invoke-SessionSync -AtStartup

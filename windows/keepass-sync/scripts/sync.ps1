@@ -134,7 +134,7 @@ function Remove-OldBackups {
     # Sort by the timestamp in the filename; the content's modification time may be much older.
     $folder = Get-BackupFolder
     Get-ChildItem -LiteralPath $folder -File |
-        Where-Object Name -Match '^\d{8}T\d{13}Z-(local|server|icloud)-[a-f0-9]{32}\.(bak|kdbx)$' |
+        Where-Object { $_.Name -match '^\d{8}T\d{13}Z-(local|server|icloud)-[a-f0-9]{32}\.(bak|kdbx)$' } |
         Sort-Object -Property Name -Descending |
         Select-Object -Skip $BackupKeep |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
@@ -174,7 +174,7 @@ function Get-LocalPath {
 function Assert-KeePassClosed {
     $processName = [System.IO.Path]::GetFileNameWithoutExtension($KeePassExe)
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    if (Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session) {
+    if (Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }) {
         throw (New-AppError 'AlreadyRunning')
     }
 }
