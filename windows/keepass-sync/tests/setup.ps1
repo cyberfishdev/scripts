@@ -7,7 +7,7 @@ foreach ($name in $packageFiles) {
     [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $file))
     [IO.File]::Copy((Join-Path $projectRoot $name), $file)
 }
-Assert ('config.json' -notin $packageFiles -and 'install/sign.ps1' -notin $packageFiles) 'Deployment excludes settings and signer'
+Assert ('config.json' -notin $packageFiles -and 'install/sign.ps1' -in $packageFiles) 'Deployment includes signing tool and excludes settings'
 $testKeyPair = [Security.Cryptography.RSA]::Create(2048)
 try {
     $sig = $testKeyPair.SignData((Get-PackageBytes $package), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pss)

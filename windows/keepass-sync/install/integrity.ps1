@@ -5,7 +5,8 @@ $packageFiles = @(
     'scripts/languages/de.ini', 'scripts/languages/en.ini',
     'install/install.cmd', 'install/uninstall.cmd', 'install/launcher.vbs',
     'install/install.ps1', 'install/uninstall.ps1', 'install/register.ps1',
-    'install/helper.ps1', 'install/integrity.ps1', 'install/deploy.ps1'
+    'install/helper.ps1', 'install/integrity.ps1', 'install/deploy.ps1',
+    'install/sign.ps1'
 )
 
 function Get-PackageBytes([string] $Folder) {

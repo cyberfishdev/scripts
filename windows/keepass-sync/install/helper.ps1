@@ -28,21 +28,18 @@ function Get-RegistrationValues([string] $Command, [string] $Icon) {
     $id = 'KeePassSync.Database'
     $program = "Software\Classes\$id"
     $caps = 'Software\KeePassSync\Capabilities'
-    $entries = @(
-        @("$program\shell\open\command", '', $Command)
-        @($program, '', 'KeePass Sync database')
-        @("$program\Application", 'ApplicationName', 'KeePass Sync')
-        @("$program\DefaultIcon", '', $Icon)
-        @('Software\Classes\.kdbx\OpenWithProgids', $id, '')
-        @("$caps\FileAssociations", '.kdbx', $id)
-        @($caps, 'ApplicationName', 'KeePass Sync')
-        @($caps, 'ApplicationDescription', 'KeePassXC with WebDAV sync before opening and after quitting.')
-        @($caps, 'ApplicationIcon', $Icon)
-        @('Software\RegisteredApplications', 'KeePassSync', $caps)
+    return @(
+        [pscustomobject]@{ Path = "$program\shell\open\command"; Name = ''; Value = $Command }
+        [pscustomobject]@{ Path = $program; Name = ''; Value = 'KeePass Sync database' }
+        [pscustomobject]@{ Path = "$program\Application"; Name = 'ApplicationName'; Value = 'KeePass Sync' }
+        [pscustomobject]@{ Path = "$program\DefaultIcon"; Name = ''; Value = $Icon }
+        [pscustomobject]@{ Path = 'Software\Classes\.kdbx\OpenWithProgids'; Name = $id; Value = '' }
+        [pscustomobject]@{ Path = "$caps\FileAssociations"; Name = '.kdbx'; Value = $id }
+        [pscustomobject]@{ Path = $caps; Name = 'ApplicationName'; Value = 'KeePass Sync' }
+        [pscustomobject]@{ Path = $caps; Name = 'ApplicationDescription'; Value = 'KeePassXC with WebDAV sync before opening and after quitting.' }
+        [pscustomobject]@{ Path = $caps; Name = 'ApplicationIcon'; Value = $Icon }
+        [pscustomobject]@{ Path = 'Software\RegisteredApplications'; Name = 'KeePassSync'; Value = $caps }
     )
-    foreach ($entry in $entries) {
-        [pscustomobject]@{ Path = $entry[0]; Name = $entry[1]; Value = $entry[2] }
-    }
 }
 
 function Set-RegistrationValues($Registry, $Entries, $Undo) {
