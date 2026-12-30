@@ -151,8 +151,8 @@ function Get-SyncParameters($Data) {
     foreach ($name in $settings.PSObject.Properties.Name) {
         if ($name -notin $allowed) { throw (New-AppError 'ConfigUnknown' @($name)) }
     }
-    if (Get-ConfigFlag $settings 'SkipCertificateCheck') { throw (New-AppError 'LegacyTLS') }
     $parameters = @{}
+    $parameters.SkipCertificateCheck = Get-ConfigFlag $settings 'SkipCertificateCheck'
     foreach ($name in @('RemoteFile', 'LocalDatabase')) {
         $value = Get-ConfigValue $settings $name ''
         if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {

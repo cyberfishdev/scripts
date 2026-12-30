@@ -67,7 +67,7 @@ $form = [Windows.Forms.Form]::new()
 $form.Text = 'KeePass Sync Setup'
 $form.Icon = [Drawing.Icon]::new((Join-Path $root 'KeePassSync.ico'))
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = [Drawing.Size]::new(700, 568)
+$form.ClientSize = [Drawing.Size]::new(700, 604)
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.AutoScaleMode = 'Dpi'
@@ -117,19 +117,21 @@ $password.UseSystemPasswordChar = $true
 $password.PlaceholderText = 'Save creates a DPAPI file. Leave blank to reuse the existing file.'
 $null = Add-SetupControl Label 'Enter the exact file path, e.g. test:/path or test:/keepass/vault.kdbx.' 16 308 670
 $null = Add-SetupControl Label 'Set up WebDAV with rclone config. HTTP can expose credentials.' 16 334 670
-$console = Add-SetupControl CheckBox 'Show diagnostic console' 16 362 300
+$skipCertificate = Add-SetupControl CheckBox 'Skip TLS certificate validation (unsafe)' 16 362 500
+$skipCertificate.Checked = [bool]$settings.SkipCertificateCheck
+$console = Add-SetupControl CheckBox 'Show diagnostic console' 16 392 300
 $console.Checked = $settings.ShowConsole
-$english = Add-SetupControl CheckBox 'English sync messages (off = German)' 340 362 320
-$english.Checked = $settings.Language -eq 'en'
-$desktop = Add-SetupControl CheckBox 'Create desktop shortcut' 16 392 300
+$german = Add-SetupControl CheckBox 'German dialogs' 340 392 320
+$german.Checked = $settings.Language -eq 'de'
+$desktop = Add-SetupControl CheckBox 'Create desktop shortcut' 16 422 300
 $desktop.Checked = $true
-$register = Add-SetupControl CheckBox 'Register for .kdbx files' 340 392 320
+$register = Add-SetupControl CheckBox 'Register for .kdbx files' 340 422 320
 $register.Checked = $true
-$status = Add-SetupControl Label 'Saving tests the connection without uploading any files.' 16 433 664 52
-$check = Add-SetupControl Button 'Test connection' 16 501 190 38
-$cancel = Add-SetupControl Button 'Cancel' 363 501 145 38
-$save = Add-SetupControl Button 'Save' 520 501 160 38
-$configure = Add-SetupControl Button 'rclone config' 216 501 135 38
+$status = Add-SetupControl Label 'Saving tests the connection without uploading any files.' 16 463 664 52
+$check = Add-SetupControl Button 'Test connection' 16 531 190 38
+$cancel = Add-SetupControl Button 'Cancel' 363 531 145 38
+$save = Add-SetupControl Button 'Save' 520 531 160 38
+$configure = Add-SetupControl Button 'rclone config' 216 531 135 38
 $configure.Add_Click({
     try {
         $tool = Find-RcloneExe $fields.RcloneExe.Text.Trim()
@@ -159,6 +161,7 @@ function Invoke-Setup([bool] $SaveChanges) {
         $next = [ordered]@{}
         foreach ($key in $settings.Keys) { $next[$key] = $settings[$key] }
         $next.RemoteFile = $fields.RemoteFile.Text.Trim()
+        $next.SkipCertificateCheck = $skipCertificate.Checked
         Assert-RemoteFile $next.RemoteFile
         $next.RcloneExe = Find-RcloneExe $fields.RcloneExe.Text.Trim()
         if (-not $next.RcloneExe) { throw (New-AppError 'RcloneMissing') }
@@ -201,7 +204,7 @@ function Invoke-Setup([bool] $SaveChanges) {
             throw 'The iCloud folder is missing. Clear the field to disable iCloud.'
         }
         $next.ShowConsole = $console.Checked
-        $next.Language = if ($english.Checked) { 'en' } else { 'de' }
+        $next.Language = if ($german.Checked) { 'de' } else { 'en' }
         if ($password.TextLength) {
             $folder = Join-Path $env:LOCALAPPDATA 'KeePassSync\Config'
             $createdPasswordFile = Save-RclonePassword $folder $password.Text

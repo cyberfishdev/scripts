@@ -392,7 +392,10 @@ try {
     Assert ($parameters.MergeGuideUrl -eq $settings.MergeGuideUrl) 'Config supplies the merge guide URL'
     $settings.RemoteFile = 'test:/path'
     Assert ((Get-SyncParameters $data).RemoteFile -ceq 'test:/path') 'Preserve an exact extensionless rclone file path'
-    foreach ($badPath in 'C:/vault.kdbx','test:/','test:/dir/','test:/../vault','https://server/vault.kdbx','http://server/vault.kdbx','--config:/vault') {
+    $settings.RemoteFile = 'test:/'
+    Assert-RemoteFile 'test:/'
+    Assert ((Get-SyncParameters $data).RemoteFile -ceq 'test:/') 'Allow the rclone remote root path'
+    foreach ($badPath in 'C:/vault.kdbx','test:/dir/','test:/../vault','https://server/vault.kdbx','http://server/vault.kdbx','--config:/vault') {
         Assert-Throws { Assert-RemoteFile $badPath } "Reject invalid remote $badPath"
     }
     $settings.ShowConsole = 'false'

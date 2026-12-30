@@ -31,7 +31,7 @@ function Find-RcloneExe([string] $ConfiguredPath) {
 
 function Assert-RemoteFile([string] $RemoteFile) {
     # Require a named remote and an exact file path. Exclude drive letters and URLs.
-    if ($RemoteFile -notmatch '^\w[\w. -]+:(?!//)/?[^/\\\x00-\x1f]+(?:/[^/\\\x00-\x1f]+)*\z' -or
+    if ($RemoteFile -notmatch '^\w[\w. -]+:(?!//)(?:/|/?[^/\\\x00-\x1f]+(?:/[^/\\\x00-\x1f]+)*)\z' -or
         $RemoteFile -match '[:/]\.{1,2}(/|$)') {
         throw (New-AppError 'RemotePathInvalid')
     }
@@ -50,6 +50,7 @@ function New-RcloneRemote {
             '--contimeout', "$($Settings.ConnectTimeoutSeconds)s", '--timeout', "$($Settings.TransferTimeoutSeconds)s",
             '--retries', "$($Settings.Retries)")
     }
+    if ($Settings.SkipCertificateCheck) { $remote.Options += '--no-check-certificate' }
     if ($Settings.RcloneConfig) {
         if (-not [IO.File]::Exists($Settings.RcloneConfig)) { throw (New-AppError 'ConfigMissing' @($Settings.RcloneConfig)) }
         $remote.Options += @('--config', $Settings.RcloneConfig)

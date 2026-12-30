@@ -85,6 +85,11 @@ An HTTP-only server also works via a WebDAV remote with an `http://` URL.
 HTTP exposes traffic and may expose credentials. Use it only over a protected
 connection such as a VPN. Never enter your vault master password in rclone.
 
+The installer has an opt-in **Skip TLS certificate validation (unsafe)**
+setting for broken or self-signed HTTPS certificates. It disables certificate
+identity checks for rclone connections, which can allow an attacker to
+impersonate the server. Keep it off whenever possible.
+
 ## WinGet updates
 
 Quit KeePassXC and wait for sync to finish before upgrading:
