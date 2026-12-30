@@ -74,17 +74,17 @@ try {
     $now = [DateTime]::new(2026, 1, 1, 12, 0, 0, [DateTimeKind]::Utc)
     $older = $now.AddMinutes(-1)
     Assert ((Get-SyncDirection (State 'A' $now) (State 'A' $older)) -eq 'None') 'Same bytes ignore timestamps'
-    Assert ((Get-SyncDirection (State 'A' $now) (State 'B' $older)) -eq 'Push') 'First sync pushes newer local'
-    Assert ((Get-SyncDirection (State 'A' $older) (State 'B' $now)) -eq 'Pull') 'First sync pulls newer remote'
+    Assert ((Get-SyncDirection (State 'A' $now) (State 'B' $older)) -eq 'Conflict') 'First sync requires a choice despite timestamps'
+    Assert ((Get-SyncDirection (State 'A' $older) (State 'B' $now)) -eq 'Conflict') 'First sync requires a choice despite timestamps'
     Assert ((Get-SyncDirection $null (State 'B' $now)) -eq 'Pull') 'Missing local downloads'
     Assert ((Get-SyncDirection (State 'A' $now) $null) -eq 'Push') 'Missing remote uploads'
     Assert-Throws { Get-SyncDirection $null $null } 'Both missing stop sync'
-    Assert-Throws { Get-SyncDirection (State 'A' $now) (State 'B' $now) } 'Equal time and size with different bytes conflict'
-    Assert-Throws { Get-SyncDirection (State 'A' $now 999) (State 'B' $now 10) } 'Larger file does not resolve a tie'
-    Assert-Throws { Get-SyncDirection (State 'A' $now) (State 'B' ($now.AddTicks(1))) } 'Fractional seconds do not resolve a tie'
+    Assert ((Get-SyncDirection (State 'A' $now) (State 'B' $now)) -eq 'Conflict') 'Equal time and size with different bytes conflict'
+    Assert ((Get-SyncDirection (State 'A' $now 999) (State 'B' $now 10)) -eq 'Conflict') 'Larger file does not resolve a tie'
+    Assert ((Get-SyncDirection (State 'A' $now) (State 'B' ($now.AddTicks(1)))) -eq 'Conflict') 'Fractional seconds do not resolve a tie'
     Assert ((Get-SyncDirection (State 'A' $older) (State 'C' $now) 'C') -eq 'Push') 'Only local changed despite older timestamp'
     Assert ((Get-SyncDirection (State 'C' $now) (State 'B' $older) 'C') -eq 'Pull') 'Only remote changed despite older timestamp'
-    Assert-Throws { Get-SyncDirection (State 'A' $now) (State 'B' $older) 'C' } 'Both changed since baseline conflict'
+    Assert ((Get-SyncDirection (State 'A' $now) (State 'B' $older) 'C') -eq 'Conflict') 'Both changed since baseline conflict'
     Assert-Throws { Get-SyncDirection (State 'A' $now) $null 'A' } 'Deletion after a common version stops sync'
     Write-TestDatabase $LocalDatabase 1
     Assert-DatabaseFile $LocalDatabase
@@ -116,12 +116,24 @@ try {
         Remove-Item -LiteralPath $copy
     }
     Assert (@(Get-ICloudHistoryFiles).Count -eq 2) 'Cloud history retention'
-    Assert (@(Get-ChildItem -LiteralPath (Get-BackupFolder) -Filter '*.bak').Count -eq 2) 'Local backup retention'
+    Assert (@(Get-ChildItem -LiteralPath (Get-BackupFolder) -Filter '*.kdbx').Count -eq 2) 'Local backup retention'
     Assert ((Get-DatabaseState $ICloudDatabase).Hash -eq (Get-DatabaseState $LocalDatabase).Hash) 'Latest iCloud copy updated'
     $unrelated = Join-Path (Get-ICloudHistoryFolder) 'manual.kdbx'
     Copy-Item -LiteralPath $LocalDatabase -Destination $unrelated
     Remove-OldICloudHistory
     Assert (Test-Path -LiteralPath $unrelated) 'Retention leaves manual files alone'
+    . (Join-Path $PSScriptRoot 'setup.ps1')
+    $script:approveCloud = $false
+    function Confirm-ICloudReplacement { return $script:approveCloud }
+    Write-TestDatabase $ICloudDatabase 88
+    $externalHash = (Get-DatabaseState $ICloudDatabase).Hash
+    Copy-ToICloud $LocalDatabase
+    Assert ((Get-DatabaseState $ICloudDatabase).Hash -eq $externalHash) 'Declining an external iCloud edit preserves it'
+    $script:approveCloud = $true
+    Copy-ToICloud $LocalDatabase
+    $savedCloud = Get-ChildItem -LiteralPath (Get-BackupFolder) -Filter '*-icloud-*.kdbx' | Select-Object -First 1
+    Assert ($savedCloud -and (Get-DatabaseState $savedCloud.FullName).Hash -eq $externalHash) 'Confirmed replacement preserves previous bytes'
+    Assert ((Get-DatabaseState $ICloudDatabase).Hash -eq (Get-DatabaseState $LocalDatabase).Hash) 'Approved iCloud replacement verified'
     $script:baselineHash = (Get-DatabaseState $LocalDatabase).Hash
     $script:initialLocalHash = $script:baselineHash
     Write-PendingSession
@@ -134,28 +146,31 @@ try {
     $script:failDownload = $false
     Copy-Item -LiteralPath $LocalDatabase -Destination $fakeRemote
     function Assert-KeePassClosed {}
-    function Get-RemoteMetadata {
+    function Get-RemoteSnapshot([string] $Destination) {
         if (-not (Test-Path -LiteralPath $script:fakeRemote)) { return $null }
-        $f = Get-Item -LiteralPath $script:fakeRemote
-        [PSCustomObject]@{ ModifiedUtc = $f.LastWriteTimeUtc; Size = $f.Length }
-    }
-    function Invoke-RcloneCopy {
-        param([string] $Source, [string] $Destination)
-        $download = $Source -eq $RemoteFile
-        if ($download) { $Source = $script:fakeRemote }
-        if ($Destination -eq $RemoteFile) { $Destination = $script:fakeRemote }
-        if ($download -and $script:failDownload) {
-            [System.IO.File]::WriteAllText($Destination, 'partial download')
+        if ($script:failDownload) {
+            [IO.File]::WriteAllText($Destination, 'partial download')
             throw 'Simulated network failure'
         }
-        Copy-Item -LiteralPath $Source -Destination $Destination -Force
-        if ($download -and $script:mutateOnDownload) {
+        Copy-Item -LiteralPath $script:fakeRemote -Destination $Destination -Force
+        if ($script:mutateOnDownload) {
             Write-TestDatabase $script:fakeRemote 11
-            [System.IO.File]::SetLastWriteTimeUtc($script:fakeRemote, [DateTime]::UtcNow.AddMinutes(1))
+            throw 'Simulated response interruption'
         }
+        return Get-DatabaseState $Destination
+    }
+    function Send-Database($Source, $Remote) {
+        if ((Get-DatabaseState $script:fakeRemote).Hash -ne $Remote.Hash) { throw 'Precondition failed' }
+        Copy-Item -LiteralPath $Source -Destination $script:fakeRemote -Force
     }
     Write-TestDatabase $LocalDatabase 7
+    [IO.File]::WriteAllText("$pendingFile.recovery", 'pending')
+    $script:failDownload = $true
+    Assert-Throws { Sync-AllCopies } 'Network failure during recovery'
+    Assert ([IO.File]::Exists("$pendingFile.recovery")) 'Failure preserves recovery marker'
+    $script:failDownload = $false
     Sync-AllCopies
+    Assert (-not [IO.File]::Exists("$pendingFile.recovery")) 'Verified sync clears recovery marker'
     Assert ((Get-DatabaseState $fakeRemote).Hash -eq (Get-DatabaseState $LocalDatabase).Hash) 'Session exit uploads local changes'
     Assert ((Get-Content -LiteralPath $pendingFile -Raw | ConvertFrom-Json).BaselineHash -eq (Get-DatabaseState $LocalDatabase).Hash) 'Success saves the common hash for the next run'
     Write-TestDatabase $fakeRemote 8
@@ -163,17 +178,15 @@ try {
     Assert ((Get-DatabaseState $LocalDatabase).Hash -eq (Get-DatabaseState $fakeRemote).Hash) 'Remote-only change downloads when closed'
     function Get-LocalPath { param([string] $Path) return [System.IO.Path]::GetFullPath($Path) }
     function Initialize-Sync {}
+    [IO.File]::WriteAllText("$pendingFile.recovery", 'pending')
     Write-TestDatabase $LocalDatabase 9
     Write-TestDatabase $fakeRemote 10
     $localBefore = (Get-DatabaseState $LocalDatabase).Hash
     $remoteBefore = (Get-DatabaseState $fakeRemote).Hash
     $script:desktopDirectory = Join-Path $root 'missing-desktop'
-    Assert-Throws { Invoke-SessionSync } 'Unavailable Desktop stops conflict handling'
-    Assert ((Get-DatabaseState $LocalDatabase).Hash -eq $localBefore) 'Desktop failure preserves local'
-    Assert ((Get-DatabaseState $fakeRemote).Hash -eq $remoteBefore) 'Desktop failure preserves WebDAV'
+    Assert ((Invoke-SessionSync) -eq 'Conflict') 'Exit sync creates the merge file without a Desktop'
     $script:desktopDirectory = Join-Path $root 'Desktop'
-
-    Assert ((Invoke-SessionSync) -eq 'Conflict') 'Exit sync creates the merge file'
+    Assert ([IO.File]::Exists("$pendingFile.recovery")) 'Unresolved conflict keeps recovery marker'
     $mergeFile = $script:comparisonFile
     Assert ([IO.Path]::GetFileName($mergeFile) -like 'vault-MERGE-*.kdbx') 'Merge file has a recognizable name'
     Assert ((Get-DatabaseState $mergeFile).Hash -eq $remoteBefore) 'Merge file contains WebDAV bytes'
@@ -192,7 +205,7 @@ try {
     Assert-Throws { Invoke-SessionSync } 'Partial download aborts refresh'
     Assert ((Get-DatabaseState $mergeFile).Hash -eq $remoteBefore) 'Partial download preserves merge file'
     Assert ((Get-DatabaseState $LocalDatabase).Hash -eq $localBefore) 'Partial download preserves local file'
-    Assert (@(Get-ChildItem -LiteralPath $root -Filter '*.remote-*.tmp').Count -eq 0) 'Failed downloads are cleaned up'
+    Assert (@(Get-ChildItem -LiteralPath (Join-Path (Get-BackupFolder) 'Work') -Filter 'remote-*.kdbx').Count -eq 0) 'Failed downloads are cleaned up'
     $script:failDownload = $false
     $download = New-DatabaseSnapshot $fakeRemote
     Assert-Throws { Receive-Database $download 'unexpected-local-hash' } 'Do not replace a changed local file'
@@ -200,9 +213,25 @@ try {
 
     $script:sessionEvents = @()
     $script:editDuringSession = $true
+    $script:approveMerge = $false
+    $script:confirmations = 0
+    $script:changeDuringConfirmation = $false
+    function Confirm-SyncAction([string] $Key) {
+        Assert ($Key -eq 'ConfirmMerge') 'Only ask for merge completion'
+        $script:confirmations++
+        if ($script:changeDuringConfirmation) { Write-TestDatabase $LocalDatabase 99 }
+        return $script:approveMerge
+    }
+    $script:pendingPopups = 0
     function Show-ConflictDialog {
-        param([string] $Message)
-        Assert ($Message.Contains([IO.Path]::GetFileName($mergeFile))) 'Startup popup names the Desktop merge file'
+        param([string] $Message, [string] $GuideUrl)
+        Assert ($GuideUrl -eq $MergeGuideUrl -and $GuideUrl.StartsWith('https://')) 'Popup displays the merge guide URL'
+        Assert ($Message.Contains($mergeFile)) 'Popup shows the full comparison path'
+        if (-not $Message.Contains($LocalDatabase)) {
+            $script:pendingPopups++
+            return
+        }
+        Assert ($Message.Contains([IO.Path]::GetFileName($mergeFile))) 'Startup popup names the merge file'
         Assert ((Get-DatabaseState $mergeFile).Hash -eq (Get-DatabaseState $fakeRemote).Hash) 'Popup comes after the startup refresh'
         $script:sessionEvents += 'popup'
     }
@@ -217,6 +246,11 @@ try {
     }
     Assert ((Invoke-KeePassSession) -eq 2) 'Unresolved session reports paused sync'
     Assert (($script:sessionEvents -join ',') -eq 'popup,open') 'Popup precedes opening KeePass'
+    Assert ($script:pendingPopups -eq 1) 'Exit conflict opens a visible notice'
+    $script:RetryUpload = $true
+    Assert ((Invoke-KeePassSession) -eq 2) 'Retry stops at an unresolved conflict'
+    $script:RetryUpload = $false
+    Assert ($script:pendingPopups -eq 2) 'Retry also opens a conflict notice'
     Assert ($script:comparisonFile -eq $mergeFile) 'Refresh updates the same file'
     Assert ((Get-DatabaseState $mergeFile).Hash -eq (Get-DatabaseState $fakeRemote).Hash) 'Exit refresh detects changed bytes with same size and timestamp'
     Assert ((Get-DatabaseState $LocalDatabase).Hash -ne (Get-DatabaseState $fakeRemote).Hash) 'Exit does not publish local edits with a merge open'
@@ -232,7 +266,7 @@ try {
     $script:failDownload = $false
 
     Copy-Item -LiteralPath $fakeRemote -Destination $LocalDatabase -Force
-    Assert ((Invoke-KeePassSession) -eq 2) 'Even identical copies stay paused until deletion'
+    Assert ((Invoke-KeePassSession) -eq 2) 'Even identical copies stay paused until confirmation'
     Assert (($script:sessionEvents -join ',') -eq 'popup,open,popup,open') 'Warning repeats on every startup with the file present'
 
     Remove-Item -LiteralPath $mergeFile -Force
@@ -243,9 +277,27 @@ try {
     Write-TestDatabase $LocalDatabase 15
     $mergedHash = (Get-DatabaseState $LocalDatabase).Hash
     Remove-Item -LiteralPath $mergeFile -Force
-    Assert ((Invoke-KeePassSession) -eq 0) 'Deleting the current comparison resumes normal sync'
-    Assert (($script:sessionEvents -join ',') -eq 'popup,open,popup,open,popup,open,open') 'Deleting the current merge file stops the popup'
-    Assert ((Get-DatabaseState $fakeRemote).Hash -eq $mergedHash) 'Deletion authorizes publishing the local result'
+    Assert ($script:confirmations -eq 0) 'No approval prompt for changed server or existing file'
+    Assert ((Invoke-SessionSync) -eq 'AwaitingConfirmation') 'Deletion during editing waits for the next launch'
+    $script:RetryUpload = $true
+    Assert ((Invoke-KeePassSession) -eq 2) 'Retry cannot approve a deleted comparison'
+    $script:RetryUpload = $false
+    Assert ($script:confirmations -eq 0 -and -not [IO.File]::Exists($mergeFile)) 'Exit and retry preserve deletion'
+    Assert ((Invoke-SessionSync -AtStartup) -eq 'Conflict') 'Declining completion restores the comparison'
+    Assert ($script:confirmations -eq 1 -and [IO.File]::Exists($mergeFile)) 'Ask before resuming'
+    Assert ((Get-DatabaseState $fakeRemote).Hash -ne $mergedHash) 'No upload on refusal'
+    Remove-Item -LiteralPath $mergeFile -Force
+    $script:approveMerge = $true
+    $script:changeDuringConfirmation = $true
+    Assert ((Invoke-SessionSync -AtStartup) -eq 'Conflict') 'A concurrent local edit invalidates confirmation'
+    Assert ((Get-DatabaseState $fakeRemote).Hash -ne $mergedHash) 'Stale snapshot is not published'
+    $script:changeDuringConfirmation = $false
+    Write-TestDatabase $LocalDatabase 15
+    Remove-Item -LiteralPath $mergeFile -Force
+    Assert ((Invoke-KeePassSession) -eq 0) 'Confirmed local merge resumes normal sync'
+    Assert ($script:confirmations -eq 3) 'Deletion requires an explicit confirmation'
+    Assert (($script:sessionEvents -join ',') -eq 'popup,open,popup,open,popup,open,open') 'Successful merge opens only the local database'
+    Assert ((Get-DatabaseState $fakeRemote).Hash -eq $mergedHash) 'Confirmation authorizes publishing the local result'
     $marker = Get-Content -LiteralPath $pendingFile -Raw | ConvertFrom-Json
     Assert ($marker.BaselineHash -eq $mergedHash -and -not $marker.ComparisonFile -and -not $marker.ComparisonHash) 'Resolution clears merge state and saves the new baseline'
 
@@ -257,7 +309,7 @@ try {
     Assert ((Invoke-SessionSync) -eq 'Conflict') 'Offline edits without a known common version require a merge'
     Assert ((Get-DatabaseState $fakeRemote).Hash -eq $mergedHash) 'Unverified offline edits cannot overwrite WebDAV'
     Remove-Item -LiteralPath $script:comparisonFile -Force
-    Invoke-SessionSync
+    Invoke-SessionSync -AtStartup
 
     $legacyCopy = Join-Path $script:desktopDirectory "vault-CONFLICT-local-20260101-120000000-$([guid]::NewGuid().ToString('N')).kdbx"
     Write-TestDatabase $legacyCopy 17
@@ -268,11 +320,11 @@ try {
     $marker | ConvertTo-Json | Set-Content -LiteralPath $pendingFile -Encoding UTF8
     Assert ((Invoke-SessionSync) -eq 'Conflict') 'A legacy comparison file also keeps sync paused'
     Assert ((Get-DatabaseState $legacyCopy).Hash -eq (Get-DatabaseState $fakeRemote).Hash) 'A legacy comparison gets the current WebDAV contents'
-    $legacyBackups = @(Get-ChildItem -LiteralPath (Get-BackupFolder) -Filter '*.bak' |
+    $legacyBackups = @(Get-ChildItem -LiteralPath (Get-BackupFolder) -Filter '*.kdbx' |
         Get-FileHash | Where-Object Hash -eq $legacyHash)
     Assert ($legacyBackups.Count -eq 1) 'Refreshing a legacy comparison preserves its original contents in a backup'
-    Remove-Item -LiteralPath $legacyCopy -Force
-    Invoke-SessionSync
+    Remove-Item -LiteralPath $script:comparisonFile -Force
+    Invoke-SessionSync -AtStartup
 
     # Test marker validation without depending on installed apps or Windows paths.
     $localBefore = (Get-DatabaseState $LocalDatabase).Hash
@@ -290,7 +342,7 @@ try {
     $marker.BaselineHash = $localBefore
     $marker.ComparisonFile = $fakeRemote
     $marker | ConvertTo-Json | Set-Content -LiteralPath $pendingFile -Encoding UTF8
-    Assert-Throws { Invoke-SessionSync } 'Reject comparison paths outside the actual Desktop'
+    Assert-Throws { Invoke-SessionSync } 'Reject comparison paths outside the allowed folders'
     Assert ((Get-DatabaseState $LocalDatabase).Hash -eq $localBefore) 'Invalid comparison marker preserves local file'
     # WebDAV-only sessions must also work when disabling a previous iCloud target.
     $script:comparisonFile = $null
@@ -304,16 +356,8 @@ try {
     Write-PendingSession
     $commonBeforeDisablingICloud = $script:baselineHash
     $script:ICloudDatabase = ''
-    $script:RcloneExe = 'fake-rclone.exe'
-    $script:RcloneConfig = ''
-    $script:RclonePasswordFile = ''
-    # Restore the real initializer; only executable lookup is mocked.
     Set-Item -Path Function:\Initialize-Sync -Value $realInitializer
-    function Get-Command {
-        [CmdletBinding()]
-        param([string] $Name, [string] $CommandType)
-        [PSCustomObject]@{ Source = 'fake-rclone.exe' }
-    }
+    function New-RcloneRemote {}
     Invoke-SessionSync
     $webdavOnlyMarker = Get-Content -LiteralPath $pendingFile -Raw | ConvertFrom-Json
     Assert ($webdavOnlyMarker.ICloudDatabase -eq '') 'Disabling iCloud updates pending target'
@@ -338,14 +382,19 @@ try {
         RemoteFile = 'test:/vault.kdbx'; LocalDatabase = 'vault.kdbx'
         MergeGuideUrl = 'https://support.keepassium.com/de/kb/database-merge/'
         ICloudDatabase = ''; Language = 'de'; ShowConsole = $false
-        SkipCertificateCheck = $true; KeePassExe = 'KeePassXC.exe'; RcloneExe = 'rclone.exe'
+        RclonePasswordFile = 'login.xml'; KeePassExe = 'KeePassXC.exe'
     }
     $data = @{ Settings = $settings; Directory = $root; File = (Join-Path $root 'config.json') }
     $parameters = Get-SyncParameters $data
     Assert ($parameters.LocalDatabase -eq (Join-Path $root 'vault.kdbx')) 'Config paths resolve relative to the JSON file'
     Assert ($parameters.ICloudDatabase -eq '') 'Config keeps optional iCloud disabled'
-    Assert ($parameters.SkipCertificateCheck) 'Config preserves explicit certificate bypass'
+    Assert ($parameters.RclonePasswordFile -eq (Join-Path $root 'login.xml')) 'Config resolves the protected credential path'
     Assert ($parameters.MergeGuideUrl -eq $settings.MergeGuideUrl) 'Config supplies the merge guide URL'
+    $settings.RemoteFile = 'test:/path'
+    Assert ((Get-SyncParameters $data).RemoteFile -ceq 'test:/path') 'Preserve an exact extensionless rclone file path'
+    foreach ($badPath in 'C:/vault.kdbx','test:/','test:/dir/','test:/../vault','https://server/vault.kdbx','http://server/vault.kdbx','--config:/vault') {
+        Assert-Throws { Assert-RemoteFile $badPath } "Reject invalid remote $badPath"
+    }
     $settings.ShowConsole = 'false'
     Assert-Throws { Get-SyncParameters $data } 'Reject string booleans'
     $settings.ShowConsole = $false

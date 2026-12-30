@@ -3,3 +3,8 @@
 /config.setup-*.json
 /rclone.conf
 /KeePass Sync.lnk
+
+/launcher.vbs
+
+/package.sig
+/signer.xml

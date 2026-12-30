@@ -3,19 +3,17 @@
 .SYNOPSIS
 Syncs a WebDAV database with its local copy before and after KeePassXC.
 .DESCRIPTION
-Requires an existing rclone WebDAV remote. iCloud is an optional backup destination.
+Uses rclone for WebDAV transfers. iCloud is an optional backup destination.
 Omit ICloudDatabase or leave it empty to sync with WebDAV only.
 Close KeePassXC completely (including its tray icon) for the final sync.
-There is no sync while KeePassXC runs. First sync uses the newer file;
-equal timestamps with different contents and concurrent edits stop the sync.
-The session marker retains the last common content hash. Conflicts create a
-read-only WebDAV copy on the Desktop and pause sync until it is deleted.
+First sync requires a decision when the two databases differ.
+Uploads are verified before saving the baseline. Edit on one device at a time.
 If startup sync fails, a usable local database can be opened with explicit
 confirmation. Exit sync failures show a Windows error dialog. No tray process.
 #>
 [CmdletBinding()]
 param(
-    # One database on an existing rclone remote, including its filename.
+    # Exact file path on a named rclone remote.
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
     [string] $RemoteFile,
@@ -28,20 +26,17 @@ param(
     # Optional fixed destination filename in the local iCloud folder.
     [string] $ICloudDatabase = '',
 
-    # Executables and credentials: rclone.exe is resolved through PATH by default.
     [string] $KeePassExe = "$env:ProgramFiles\KeePassXC\KeePassXC.exe",
     [string] $RcloneExe = 'rclone.exe',
     [string] $RcloneConfig,
     [string] $RclonePasswordFile,
-    # Retries and timeouts bound the wait when the network is unavailable.
-    [ValidateRange(1, 10)]
-    [int] $Retries = 3,
+    [ValidateRange(1, 10)][int] $Retries = 3,
     [ValidateRange(1, 3600)]
     [int] $ConnectTimeoutSeconds = 15,
     [ValidateRange(1, 3600)]
     [int] $TransferTimeoutSeconds = 60,
     [string] $LogFile = "$env:LOCALAPPDATA\KeePassSync\wrapper.log",
-    # AppData: preserve previous local/server versions as .bak files before overwriting.
+    # AppData: preserve previous local/server versions as .kdbx files before overwriting.
     [string] $BackupDirectory = "$env:LOCALAPPDATA\KeePassSync\Backups",
     [ValidateRange(1, 1000)]
     [int] $BackupKeep = 10,
@@ -54,9 +49,7 @@ param(
     # Sync and exit without starting KeePassXC or offering offline opening.
     [switch] $RetryUpload,
     # Debug option for visible runs: wait for Enter before exiting.
-    [switch] $PauseOnExit,
-    # Accept a self-signed HTTPS certificate without verifying the server identity.
-    [switch] $SkipCertificateCheck
+    [switch] $PauseOnExit
 )
 
 Set-StrictMode -Version Latest
@@ -69,8 +62,26 @@ function Write-Log {
     $line = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $Message
     Write-Host $line
     # A log write failure must not prevent opening the local database.
-    try { Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8 }
+    try {
+        if ([IO.File]::Exists($LogFile) -and [IO.FileInfo]::new($LogFile).Length -ge 2MB) {
+            for ($i = 4; $i -ge 1; $i--) {
+                $source = if ($i -eq 1) { $LogFile } else { "$LogFile.$($i - 1)" }
+                if ([IO.File]::Exists($source)) { [IO.File]::Move($source, "$LogFile.$i", $true) }
+            }
+        }
+        Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
+    }
     catch { Write-Warning (Get-Text 'LogFailed' @($_.Exception.Message)) }
+}
+
+function Write-SyncError([string] $Stage, [Exception] $ErrorObject) {
+    $key = $ErrorObject.Data['MessageKey']
+    if ($key -in 'RcloneFailed','RcloneTimeout','KeePassExitFailed') {
+        Write-Log "$Stage - $($ErrorObject.Message)"
+    } else {
+        if (-not $key) { $key = $ErrorObject.GetType().Name }
+        Write-Log "$Stage - $key"
+    }
 }
 
 function Show-Failure {
@@ -122,7 +133,8 @@ function Get-BackupFolder {
 function Remove-OldBackups {
     # Sort by the timestamp in the filename; the content's modification time may be much older.
     $folder = Get-BackupFolder
-    Get-ChildItem -LiteralPath $folder -Filter '*.bak' -File |
+    Get-ChildItem -LiteralPath $folder -File |
+        Where-Object Name -Match '^\d{8}T\d{13}Z-(local|server|icloud)-[a-f0-9]{32}\.(bak|kdbx)$' |
         Sort-Object -Property Name -Descending |
         Select-Object -Skip $BackupKeep |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
@@ -130,17 +142,18 @@ function Remove-OldBackups {
 
 function Save-DatabaseBackup {
     # Complete the backup before allowing the previous version to be replaced.
-    param([string] $Source, [ValidateSet('local', 'server')] [string] $Kind)
+    param([string] $Source, [ValidateSet('local', 'server', 'icloud')] [string] $Kind)
     $folder = Get-BackupFolder
     [void] [System.IO.Directory]::CreateDirectory($folder)
-    $name = '{0:yyyyMMddTHHmmssfffffffZ}-{1}-{2}.bak' -f [DateTime]::UtcNow, $Kind, [Guid]::NewGuid().ToString('N')
+    $name = '{0:yyyyMMddTHHmmssfffffffZ}-{1}-{2}.kdbx' -f [DateTime]::UtcNow, $Kind, [Guid]::NewGuid().ToString('N')
     $backup = Join-Path $folder $name
-    $temporaryFile = "$backup.tmp"
+    $temporaryFile = "$backup.partial.kdbx"
     try {
         Copy-Item -LiteralPath $Source -Destination $temporaryFile
+        if ((Get-FileHash -LiteralPath $temporaryFile).Hash -ne (Get-FileHash -LiteralPath $Source).Hash) { throw 'Backup verification failed.' }
         if ((Get-Item -LiteralPath $temporaryFile).Length -eq 0) { throw (New-AppError 'BackupEmpty') }
         [System.IO.File]::Move($temporaryFile, $backup)
-        Write-Log "Backup saved: $backup"
+        Write-Log "Backup saved ($Kind)."
         Remove-OldBackups
     }
     finally {
@@ -160,77 +173,16 @@ function Get-LocalPath {
 
 function Assert-KeePassClosed {
     $processName = [System.IO.Path]::GetFileNameWithoutExtension($KeePassExe)
-    if (@(Get-Process -Name $processName -ErrorAction SilentlyContinue).Count -gt 0) {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    if (Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session) {
         throw (New-AppError 'AlreadyRunning')
     }
 }
 
-function Invoke-Rclone {
-    param([string[]] $Arguments, [switch] $AllowMissing)
-    $arguments += @(
-        '--retries', "$Retries",
-        '--contimeout', "${ConnectTimeoutSeconds}s",
-        '--timeout', "${TransferTimeoutSeconds}s", '--stats', '0', '--log-level', 'ERROR',
-        # Hidden runs must not wait for an invisible rclone password prompt.
-        '--ask-password=false'
-    )
-    if ($RcloneConfig) {
-        $arguments += @('--config', $RcloneConfig)
-    }
-    if ($SkipCertificateCheck) {
-        $arguments += '--no-check-certificate'
-    }
-    $previousPassword = [Environment]::GetEnvironmentVariable('RCLONE_CONFIG_PASS', 'Process')
-    $passwordPointer = [IntPtr]::Zero
-    try {
-        if ($null -ne $script:configPassword) {
-            $passwordPointer = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($script:configPassword)
-            $env:RCLONE_CONFIG_PASS = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
-        }
-        $PSNativeCommandArgumentPassing = 'Standard'
-        $PSNativeCommandUseErrorActionPreference = $false
-        $output = @(& $RcloneExe @arguments 2>&1)
-        $result = $LASTEXITCODE
-    }
-    finally {
-        # Expose an optional DPAPI password only for the rclone call.
-        # Restore the previous process environment afterwards.
-        [Environment]::SetEnvironmentVariable('RCLONE_CONFIG_PASS', $previousPassword, 'Process')
-        if ($passwordPointer -ne [IntPtr]::Zero) {
-            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
-        }
-    }
-    if ($result -ne 0) {
-        if ($AllowMissing -and $result -in @(3, 4)) { return $null }
-        $details = ($output | Select-Object -Last 10 | Out-String).Trim()
-        throw (New-AppError 'RcloneFailed' @($arguments[0], $result, $details))
-    }
-    return ($output | Out-String).Trim()
-}
-
-function Invoke-RcloneCopy {
-    param([string] $Source, [string] $Destination)
-    Write-Log "rclone copyto: $Source -> $Destination"
-    $null = Invoke-Rclone -Arguments @('copyto', $Source, $Destination, '--ignore-times')
-}
-
-function Get-RemoteMetadata {
-    # Fetch modification time and size before deciding whether to transfer any data.
-    $json = Invoke-Rclone -Arguments @('lsjson', $RemoteFile, '--stat') -AllowMissing
-    if ($null -eq $json) { return $null }
-    $item = $json | ConvertFrom-Json
-    if ($item.IsDir -or $item.Size -le 0) {
-        throw (New-AppError 'RemoteInvalid')
-    }
-    if ($item.ModTime -is [DateTime]) {
-        $modified = [DateTimeOffset]::new($item.ModTime)
-    } elseif ($item.ModTime -is [DateTimeOffset]) {
-        $modified = $item.ModTime
-    } else {
-        $modified = [DateTimeOffset]::Parse($item.ModTime, [Globalization.CultureInfo]::InvariantCulture)
-    }
-    if ($modified.Year -lt 1971) { throw (New-AppError 'RemoteTimeInvalid') }
-    return [PSCustomObject]@{ ModifiedUtc = $modified.UtcDateTime; Size = [long] $item.Size }
+function Confirm-SyncAction([string] $Key) {
+    Add-Type -AssemblyName System.Windows.Forms
+    return [Windows.Forms.MessageBox]::Show((Get-Text $Key @($LocalDatabase, $RemoteFile)),
+        'KeePass Sync', 'YesNo', 'Warning', 'Button2') -eq 'Yes'
 }
 
 function Get-SyncDirection {
@@ -241,7 +193,7 @@ function Get-SyncDirection {
         if ($null -eq $Local -or $null -eq $Remote) { throw (New-AppError 'MissingSinceSync') }
         $localChanged = $Local.Hash -ne $BaselineHash
         $remoteChanged = $Remote.Hash -ne $BaselineHash
-        if ($localChanged -and $remoteChanged) { Stop-SyncConflict 'Conflict' }
+        if ($localChanged -and $remoteChanged) { return 'Conflict' }
         if ($remoteChanged) {
             return 'Pull'
         }
@@ -249,25 +201,11 @@ function Get-SyncDirection {
     }
     if ($null -eq $Local) { return 'Pull' }
     if ($null -eq $Remote) { return 'Push' }
-    # WebDAV times have second precision. File size cannot resolve a content conflict.
-    $culture = [System.Globalization.CultureInfo]::InvariantCulture
-    $localTime = $Local.ModifiedUtc.ToString('yyyyMMddHHmmss', $culture)
-    $remoteTime = $Remote.ModifiedUtc.ToString('yyyyMMddHHmmss', $culture)
-    $comparison = [string]::CompareOrdinal($localTime, $remoteTime)
-    if ($comparison -gt 0) { return 'Push' }
-    if ($comparison -lt 0) { return 'Pull' }
-    Stop-SyncConflict 'EqualTimeConflict'
-}
-
-function Stop-SyncConflict {
-    param([string] $Key)
-    $exception = New-AppError $Key
-    $exception.Data['KeePassSyncConflict'] = $true
-    throw $exception
+    return 'Conflict'
 }
 
 function Show-ConflictDialog {
-    param([string] $Message)
+    param([string] $Message, [string] $GuideUrl)
     Add-Type -AssemblyName System.Windows.Forms
     $form = [System.Windows.Forms.Form]::new()
     try {
@@ -290,42 +228,50 @@ function Show-ConflictDialog {
         $form.Controls.Add($body)
 
         $guide = [System.Windows.Forms.LinkLabel]::new()
-        $guide.Text = Get-Text 'MergeGuide'
-        $guide.Tag = $MergeGuideUrl
-        $guide.AutoSize = $true
-        $guide.Location = [System.Drawing.Point]::new(16, 319)
+        $guide.Text = $GuideUrl
+        $guide.UseMnemonic = $false
+        $guide.Size = [Drawing.Size]::new(668, 38)
+        $guide.Location = [System.Drawing.Point]::new(16, 309)
         $guide.Add_LinkClicked({
             param($sender, $eventArgs)
-            try { Start-Process -FilePath $sender.Tag -ErrorAction Stop }
+            try { Start-Process -FilePath $sender.Text -ErrorAction Stop }
             catch {
                 [void] [System.Windows.Forms.MessageBox]::Show(
-                    $sender.FindForm(), (Get-Text 'MergeGuideFailed' @($sender.Tag)),
+                    $sender.FindForm(), (Get-Text 'MergeGuideFailed' @($sender.Text)),
                     (Get-Text 'MergeGuide'), 'OK', 'Warning'
                 )
             }
         })
         $form.Controls.Add($guide)
 
-        $button = [System.Windows.Forms.Button]::new()
-        $button.Text = 'OK'
-        $button.Location = [System.Drawing.Point]::new(466, 347)
-        $button.Size = [System.Drawing.Size]::new(218, 34)
-        $button.DialogResult = 'OK'
-        $form.Controls.Add($button)
-        $form.AcceptButton = $button
-        $form.CancelButton = $button
-        $null = $form.ShowDialog()
+        $copy = [Windows.Forms.Button]::new()
+        $copy.Text = Get-Text 'CopyPath'
+        $copy.SetBounds(336, 347, 180, 34)
+        $copy.Add_Click({
+            try { [Windows.Forms.Clipboard]::SetText($script:comparisonFile) }
+            catch { [void] [Windows.Forms.MessageBox]::Show($form, (Get-Text 'CopyFailed')) }
+        })
+        $form.Controls.Add($copy)
+        $ok = [Windows.Forms.Button]::new()
+        $ok.Text = 'OK'
+        $ok.SetBounds(526, 347, 158, 34)
+        $ok.DialogResult = 'OK'
+        $form.Controls.Add($ok)
+        $form.AcceptButton = $ok
+        [void] $form.ShowDialog()
     } finally { $form.Dispose() }
 }
 
 function Save-ConflictCopy {
     param([string] $Source, [string] $RemoteHash)
-    if (-not $script:desktopDirectory -or -not (Test-Path -LiteralPath $script:desktopDirectory -PathType Container)) {
-        throw (New-AppError 'DesktopMissing')
+    if ($script:comparisonFile -and (Split-Path -Parent $script:comparisonFile) -eq $script:desktopDirectory -and -not [IO.File]::Exists($script:comparisonFile)) {
+        $script:comparisonFile = $null
     }
     if (-not $script:comparisonFile) {
+        $folder = Join-Path (Get-BackupFolder) 'Merge'
+        [void] [IO.Directory]::CreateDirectory($folder)
         $name = [System.IO.Path]::GetFileNameWithoutExtension($LocalDatabase)
-        $script:comparisonFile = Join-Path $script:desktopDirectory "$name-MERGE-$([Guid]::NewGuid().ToString('N')).kdbx"
+        $script:comparisonFile = Join-Path $folder "$name-MERGE-$([Guid]::NewGuid().ToString('N')).kdbx"
         Write-PendingSession
     }
     $copy = $script:comparisonFile
@@ -334,14 +280,14 @@ function Save-ConflictCopy {
         (Get-Item -LiteralPath $copy).IsReadOnly = $true
         return
     }
-    $temporary = "$copy.$([Guid]::NewGuid().ToString('N')).tmp"
+    $temporary = "$copy.$([Guid]::NewGuid().ToString('N')).kdbx"
     try {
         [System.IO.File]::Copy($Source, $temporary, $false)
         if ((Get-DatabaseState $temporary).Hash -ne $RemoteHash) { throw (New-AppError 'ConflictCopyFailed') }
         if ($existing) {
             $file = Get-Item -LiteralPath $copy
             # A comparison from the old picker can contain the only copy of local edits.
-            if (-not $script:comparisonHash) { Save-DatabaseBackup -Source $copy -Kind local }
+            if ((Get-DatabaseState $copy).Hash -ne $script:comparisonHash) { Save-DatabaseBackup -Source $copy -Kind local }
             $file.IsReadOnly = $false
             try { [System.IO.File]::Replace($temporary, $copy, [NullString]::Value) }
             finally {
@@ -351,28 +297,21 @@ function Save-ConflictCopy {
             (Get-Item -LiteralPath $temporary).IsReadOnly = $true
             [System.IO.File]::Move($temporary, $copy)
         }
-        Write-Log "WebDAV merge copy saved: $copy"
+        Write-Log 'WebDAV merge copy saved.'
     }
     finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }
 
-function Assert-DatabaseFile {
-    param([string] $Path)
-    # Catch empty/truncated files and HTML error pages; decryption stays with KeePassXC.
-    $stream = [System.IO.File]::OpenRead($Path)
-    try {
-        $header = New-Object byte[] 8
-        if ($stream.Length -lt 12 -or $stream.Read($header, 0, 8) -ne 8 -or
-            [BitConverter]::ToString($header) -ne '03-D9-A2-9A-67-FB-4B-B5') {
-            throw (New-AppError 'InvalidDatabase' @($Path))
-        }
-    }
-    finally { $stream.Dispose() }
+function New-WorkingPath {
+    param([string] $Kind)
+    $folder = Join-Path (Get-BackupFolder) 'Work'
+    [void] [IO.Directory]::CreateDirectory($folder)
+    return Join-Path $folder "$Kind-$([Guid]::NewGuid().ToString('N')).kdbx"
 }
 
 function New-DatabaseSnapshot {
     param([string] $Source)
-    $snapshot = "$LocalDatabase.snapshot-$([Guid]::NewGuid().ToString('N')).tmp"
+    $snapshot = New-WorkingPath 'local'
     $inputStream = $null
     $outputStream = $null
     try {
@@ -431,6 +370,12 @@ function Remove-OldICloudHistory {
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
 }
 
+function Confirm-ICloudReplacement {
+    Add-Type -AssemblyName System.Windows.Forms
+    return [Windows.Forms.MessageBox]::Show((Get-Text 'CloudReplace' @($ICloudDatabase)),
+        'KeePass Sync', 'YesNo', 'Warning', 'Button2') -eq 'Yes'
+}
+
 function Copy-ToICloud {
     # Both backup destinations receive exactly the same frozen bytes.
     param([string] $Source)
@@ -444,9 +389,31 @@ function Copy-ToICloud {
         throw (New-AppError 'ICloudDirectory' @($ICloudDatabase))
     }
     $folder = Get-ICloudHistoryFolder
-    [void] [System.IO.Directory]::CreateDirectory($folder)
-    if (@(Get-ICloudHistoryFiles).Count -gt 0 -and (Test-Path -LiteralPath $ICloudDatabase -PathType Leaf) -and
-        (Get-FileHash -LiteralPath $Source).Hash -eq (Get-FileHash -LiteralPath $ICloudDatabase).Hash) {
+    $backupFolder = Get-BackupFolder
+    [void] [IO.Directory]::CreateDirectory($backupFolder)
+    $state = Join-Path $backupFolder 'icloud.json'
+    $sourceHash = (Get-FileHash -LiteralPath $Source).Hash
+    $existingHash = $null
+    if ([IO.File]::Exists($ICloudDatabase)) {
+        $existingHash = (Get-FileHash -LiteralPath $ICloudDatabase).Hash
+        $previous = if ([IO.File]::Exists($state)) { Get-Content -LiteralPath $state -Raw | ConvertFrom-Json }
+        $known = $previous -and $previous.Path -eq $ICloudDatabase -and $previous.Hash -eq $existingHash
+        if ($existingHash -ne $sourceHash) {
+            if (-not $known -and ($RetryUpload -or -not (Confirm-ICloudReplacement))) {
+                Write-Log 'iCloud replacement skipped.'
+                return
+            }
+            Assert-DatabaseFile $ICloudDatabase
+            $latest = if ($known -and [IO.Directory]::Exists($folder)) {
+                Get-ICloudHistoryFiles | Sort-Object Name -Descending | Select-Object -First 1
+            }
+            if (-not $latest -or (Get-FileHash -LiteralPath $latest.FullName).Hash -ne $existingHash) {
+                Save-DatabaseBackup -Source $ICloudDatabase -Kind icloud
+            }
+        }
+    }
+    [void] [IO.Directory]::CreateDirectory($folder)
+    if ($existingHash -eq $sourceHash -and @(Get-ICloudHistoryFiles).Count -gt 0) {
         Remove-OldICloudHistory
         return
     }
@@ -457,26 +424,30 @@ function Copy-ToICloud {
         $stamp = $snapshotTime.ToString('yyyy-MM-dd_HH-mm-ss.fffffffZ', [System.Globalization.CultureInfo]::InvariantCulture)
         $snapshot = Join-Path $folder "$stamp.kdbx"
         $snapshotTime = $snapshotTime.AddTicks(1)
-    } while ((Test-Path -LiteralPath $snapshot) -or (Test-Path -LiteralPath "$snapshot.tmp"))
-    $snapshotTemporary = "$snapshot.tmp"
-    $latestTemporary = "$ICloudDatabase.copy-$([Guid]::NewGuid().ToString('N')).tmp"
+    } while ((Test-Path -LiteralPath $snapshot) -or (Test-Path -LiteralPath "$snapshot.partial.kdbx"))
+    $snapshotTemporary = "$snapshot.partial.kdbx"
+    $latestTemporary = "$ICloudDatabase.copy-$([Guid]::NewGuid().ToString('N')).kdbx"
     try {
-        # The .tmp suffix exists only while copying. Completed versions end in .kdbx.
         Copy-Item -LiteralPath $Source -Destination $snapshotTemporary
-        if ((Get-Item -LiteralPath $snapshotTemporary).Length -eq 0) { throw (New-AppError 'ICloudEmpty') }
+        if ((Get-FileHash -LiteralPath $snapshotTemporary).Hash -ne $sourceHash) { throw (New-AppError 'CloudVerify') }
         [System.IO.File]::Move($snapshotTemporary, $snapshot)
-        Write-Log "iCloud history saved: $snapshot"
+        Write-Log 'iCloud history saved.'
 
         # Both copies use the same snapshot. Replace only after a complete copy.
         Copy-Item -LiteralPath $Source -Destination $latestTemporary
-        if (Test-Path -LiteralPath $ICloudDatabase -PathType Leaf) {
+        if ((Get-FileHash -LiteralPath $latestTemporary).Hash -ne $sourceHash) { throw (New-AppError 'CloudVerify') }
+        if ($existingHash) {
+            if ((Get-FileHash -LiteralPath $ICloudDatabase).Hash -ne $existingHash) { throw (New-AppError 'CloudChanged') }
             [System.IO.File]::Replace($latestTemporary, $ICloudDatabase, [NullString]::Value)
         }
         else {
             [System.IO.File]::Move($latestTemporary, $ICloudDatabase)
         }
         [System.IO.File]::SetLastWriteTimeUtc($ICloudDatabase, $local.LastWriteTimeUtc)
-        Write-Log "Latest local iCloud database updated: $ICloudDatabase"
+        if ((Get-FileHash -LiteralPath $ICloudDatabase).Hash -ne $sourceHash) { throw (New-AppError 'CloudVerify') }
+        @{ Path = $ICloudDatabase; Hash = $sourceHash } | ConvertTo-Json | Set-Content -LiteralPath "$state.new"
+        [IO.File]::Move("$state.new", $state, $true)
+        Write-Log 'iCloud copy verified.'
         Remove-OldICloudHistory -NewestSnapshot $snapshot
     }
     finally {
@@ -490,6 +461,16 @@ function Receive-Database {
     param([string] $Source, [string] $ExpectedLocalHash)
     Assert-KeePassClosed
     $modified = [System.IO.File]::GetLastWriteTimeUtc($Source)
+    # File.Replace needs a source on the destination volume.
+    if ([IO.Path]::GetPathRoot($Source) -ne [IO.Path]::GetPathRoot($LocalDatabase)) {
+        $staged = "$LocalDatabase.transfer-$([guid]::NewGuid().ToString('N')).kdbx"
+        try {
+            [IO.File]::Copy($Source, $staged)
+            Receive-Database -Source $staged -ExpectedLocalHash $ExpectedLocalHash
+        }
+        finally { [IO.File]::Delete($staged) }
+        return
+    }
     if (Test-Path -LiteralPath $LocalDatabase) {
         # Do not replace a file changed since this sync took its snapshot.
         $current = New-DatabaseSnapshot $LocalDatabase
@@ -504,108 +485,77 @@ function Receive-Database {
     [System.IO.File]::SetLastWriteTimeUtc($LocalDatabase, $modified)
 }
 
-function Get-RemoteSnapshot {
-    param([string] $Destination)
-    $remote = Get-RemoteMetadata
-    if ($null -eq $remote) { return $null }
-    Invoke-RcloneCopy -Source $RemoteFile -Destination $Destination
-    Assert-DatabaseFile $Destination
-    $download = Get-DatabaseState $Destination
-    $confirmed = Get-RemoteMetadata
-    if ($download.Size -ne $remote.Size -or $null -eq $confirmed -or
-        $confirmed.Size -ne $remote.Size -or $confirmed.ModifiedUtc -ne $remote.ModifiedUtc) {
-        throw (New-AppError 'RemoteChanged')
-    }
-    [System.IO.File]::SetLastWriteTimeUtc($Destination, $remote.ModifiedUtc)
-    $remote | Add-Member -NotePropertyName Hash -NotePropertyValue $download.Hash
-    return $remote
+function Get-RemoteSnapshot([string] $Destination) {
+    Receive-RcloneFile $script:connection $Destination
+}
+
+function Send-Database($Source, $Remote) {
+    # rclone has no atomic comparison here. Recheck the bytes just before writing.
+    $check = New-WorkingPath 'remote'
+    try {
+        $latest = Get-RemoteSnapshot $check
+        if (($null -eq $latest) -ne ($null -eq $Remote) -or ($latest -and $latest.Hash -ne $Remote.Hash)) {
+            throw (New-AppError 'RemoteChanged')
+        }
+        $null = Invoke-Rclone $script:connection @('copyto', $Source, $script:connection.File, '--ignore-times')
+    } finally { [IO.File]::Delete($check) }
 }
 
 function Sync-Database {
-    param([string] $Snapshot)
-    $local = $null
-    if ($Snapshot) { $local = Get-DatabaseState $Snapshot }
-    $remoteFileSnapshot = "$LocalDatabase.remote-$([Guid]::NewGuid().ToString('N')).tmp"
+    param([string] $Snapshot, [switch] $AtStartup)
+    $local = if ($Snapshot) { Get-DatabaseState $Snapshot }
+    $remoteFileSnapshot = New-WorkingPath 'remote'
     try {
         $remote = Get-RemoteSnapshot $remoteFileSnapshot
-        $direction = $null
-        $confirmedMerge = $false
-        $hasComparison = $script:comparisonFile -and (Test-Path -LiteralPath $script:comparisonFile)
-        if ($hasComparison -and -not (Test-Path -LiteralPath $script:comparisonFile -PathType Leaf)) {
-            throw (New-AppError 'ComparisonPathInvalid')
-        }
-        if ($script:comparisonHash -or $hasComparison) {
-            if ($null -eq $local -or $null -eq $remote) { throw (New-AppError 'MissingSinceSync') }
-            if (-not (Test-Path -LiteralPath $script:desktopDirectory -PathType Container)) { throw (New-AppError 'DesktopMissing') }
-            if ($hasComparison -or $remote.Hash -ne $script:comparisonHash) {
-                $direction = 'Conflict'
-            } else {
-                # Deleting the desktop copy accepts the local result against those exact remote bytes.
-                $confirmedMerge = $true
-                $direction = if ($local.Hash -eq $remote.Hash) { 'None' } else { 'Push' }
-            }
-        }
-        if (-not $direction) {
-            try {
-                $direction = Get-SyncDirection $local $remote $script:baselineHash
-                if ($direction -ne 'None' -and -not $script:baselineHash -and $script:initialLocalHash -and
-                    ($null -eq $local -or $local.Hash -ne $script:initialLocalHash)) {
-                    Stop-SyncConflict 'NoBaseline'
+        if ($script:comparisonFile) {
+            if (-not $local -or -not $remote) { throw (New-AppError 'MissingSinceSync') }
+            $direction = 'Conflict'
+            # Deletion signals completion only for the exact server version shown.
+            if ($script:comparisonHash -eq $remote.Hash -and
+                -not (Test-Path -LiteralPath $script:comparisonFile -ErrorAction Stop)) {
+                if (-not $AtStartup -or $RetryUpload) { return 'AwaitingConfirmation' }
+                if ((Confirm-SyncAction 'ConfirmMerge') -and
+                    (Get-DatabaseState $LocalDatabase).Hash -eq $local.Hash) {
+                    $direction = if ($local.Hash -eq $remote.Hash) { 'None' } else { 'Push' }
                 }
             }
-            catch {
-                if (-not $_.Exception.Data.Contains('KeePassSyncConflict') -or
-                    $null -eq $local -or $null -eq $remote) { throw }
-                Write-Log $_.Exception.Message
-                $direction = 'Conflict'
-            }
-        }
-        if ($direction -eq 'Conflict') {
-            try {
-                Save-ConflictCopy $remoteFileSnapshot $remote.Hash
-                $script:comparisonHash = $remote.Hash
-                Write-PendingSession
-            }
-            catch {
-                $_.Exception.Data['KeePassSyncConflict'] = $true
-                throw
-            }
-            return $direction
+        } else {
+            $direction = Get-SyncDirection $local $remote $script:baselineHash
         }
         Write-Log "Sync decision: $direction"
         switch ($direction) {
+            'Conflict' {
+                Save-ConflictCopy $remoteFileSnapshot $remote.Hash
+                $script:comparisonHash = $remote.Hash
+                Write-PendingSession
+                return 'Conflict'
+            }
             'Pull' {
                 Receive-Database -Source $remoteFileSnapshot -ExpectedLocalHash $(if ($local) { $local.Hash })
                 $script:baselineHash = $remote.Hash
             }
             'Push' {
+                if (-not $remote) {
+                    if ($RetryUpload -or -not (Confirm-SyncAction 'ConfirmUpload')) { return 'Cancelled' }
+                }
                 Save-DatabaseBackup -Source $Snapshot -Kind local
-                if ($null -ne $remote) { Save-DatabaseBackup -Source $remoteFileSnapshot -Kind server }
-                # Detect changes during the download/backup before overwriting the server.
-                # shortcut: rclone has no conditional PUT here; use one editing device at a time.
-                $latest = Get-RemoteMetadata
-                if (($null -eq $latest) -ne ($null -eq $remote) -or
-                    ($null -ne $remote -and ($latest.Size -ne $remote.Size -or $latest.ModifiedUtc -ne $remote.ModifiedUtc))) {
-                    throw (New-AppError 'RemoteChanged')
-                }
-                if ($confirmedMerge) {
-                    $latest = Get-RemoteSnapshot $remoteFileSnapshot
-                    if ($null -eq $latest -or $latest.Hash -ne $remote.Hash) { throw (New-AppError 'RemoteChanged') }
-                }
-                Invoke-RcloneCopy -Source $Snapshot -Destination $RemoteFile
+                if ($remote) { Save-DatabaseBackup -Source $remoteFileSnapshot -Kind server }
+                Send-Database $Snapshot $remote
+                $verified = Get-RemoteSnapshot $remoteFileSnapshot
+                if (-not $verified -or $verified.Hash -ne $local.Hash) { throw (New-AppError 'RemoteChanged') }
                 $script:baselineHash = $local.Hash
             }
             'None' { $script:baselineHash = $local.Hash }
+            default { throw 'Invalid sync decision.' }
         }
         $script:comparisonFile = $null
         $script:comparisonHash = $null
-        # Commit the baseline before iCloud: a failed backup must not lose conflict detection.
         Write-PendingSession
+        [IO.File]::Delete("$pendingFile.recovery")
+        if (-not $local) { return 'LocalCreated' }
+        if (-not $remote) { return 'RemoteCreated' }
         return $direction
-    }
-    finally {
-        if (Test-Path -LiteralPath $remoteFileSnapshot) { Remove-Item -LiteralPath $remoteFileSnapshot -Force }
-    }
+    } finally { [IO.File]::Delete($remoteFileSnapshot) }
 }
 
 function Write-PendingSession {
@@ -626,39 +576,27 @@ function Write-PendingSession {
     finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }
 
-function Sync-AllCopies {
+function Sync-AllCopies([switch] $AtStartup) {
     $snapshot = $null
     try {
         if (Test-Path -LiteralPath $LocalDatabase -PathType Leaf) { $snapshot = New-DatabaseSnapshot $LocalDatabase }
-        $failures = @()
-        $causes = @()
-        $syncError = $null
         try {
-            $direction = Sync-Database -Snapshot $snapshot
-            if ($direction -eq 'Pull') {
+            $direction = Sync-Database -Snapshot $snapshot -AtStartup:$AtStartup
+            if ($ICloudDatabase -and $direction -in 'Pull', 'LocalCreated') {
                 if ($snapshot) { Remove-Item -LiteralPath $snapshot -Force }
                 $snapshot = New-DatabaseSnapshot $LocalDatabase
             }
-        }
-        catch {
-            $syncError = $_.Exception
-            $failures += $_.Exception.Message
-            $causes += $_.Exception
-        }
-        # Even with WebDAV offline/conflicted, keep a backup of the frozen local version.
-        if ($snapshot -and $ICloudDatabase) {
-            try { Copy-ToICloud -Source $snapshot }
-            catch { $failures += $_.Exception.Message; $causes += $_.Exception }
-        }
-        if ($failures.Count -gt 0) {
-            $failure = [System.InvalidOperationException]::new(($failures -join "`r`n"))
-            $failure.Data['Causes'] = $causes
-            if ($null -ne $syncError -and $syncError.Data.Contains('KeePassSyncConflict')) {
-                $failure.Data['KeePassSyncConflict'] = $true
+        } finally {
+            if ($snapshot -and $ICloudDatabase -and (Test-Path -LiteralPath $snapshot)) {
+                try { Copy-ToICloud -Source $snapshot }
+                catch {
+                    Write-SyncError 'iCloud' $_.Exception
+                    Add-Type -AssemblyName System.Windows.Forms
+                    [void] [Windows.Forms.MessageBox]::Show((Get-Text 'CloudWarning' @((Get-UserError $_.Exception))), 'KeePass Sync', 'OK', 'Warning')
+                }
             }
-            throw $failure
         }
-        if ($direction -eq 'Conflict') { return $direction }
+        return $direction
     }
     finally { if ($snapshot -and (Test-Path -LiteralPath $snapshot)) { Remove-Item -LiteralPath $snapshot -Force } }
 }
@@ -674,31 +612,14 @@ function Initialize-Sync {
             throw (New-AppError 'ExpectedKdbx' @($path))
         }
     }
-    if ($RemoteFile -notmatch '^[A-Za-z0-9_][A-Za-z0-9_. -]*:.+\.kdbx$' -or $RemoteFile -match '^[A-Za-z]:') {
-        throw (New-AppError 'RemotePathInvalid')
-    }
-    $script:RcloneExe = (Get-Command -Name $RcloneExe -CommandType Application -ErrorAction Stop).Source
-    if ($RcloneConfig) {
-        $script:RcloneConfig = Get-LocalPath $RcloneConfig
-        if (-not (Test-Path -LiteralPath $RcloneConfig -PathType Leaf)) {
-            throw (New-AppError 'ConfigMissing' @($RcloneConfig))
-        }
-    }
-    if ($RclonePasswordFile) {
-        if (-not $RcloneConfig) {
-            throw (New-AppError 'PasswordConfigRequired')
-        }
-        $script:RclonePasswordFile = Get-LocalPath $RclonePasswordFile
-        $password = Import-Clixml -LiteralPath $RclonePasswordFile
-        if ($password -isnot [System.Security.SecureString]) {
-            throw (New-AppError 'PasswordFileInvalid')
-        }
-        if ($script:configPassword -is [System.Security.SecureString]) { $script:configPassword.Dispose() }
-        $script:configPassword = $password
+    $script:connection = New-RcloneRemote @{
+        RemoteFile = $RemoteFile; RcloneExe = $RcloneExe
+        RcloneConfig = $RcloneConfig; RclonePasswordFile = $RclonePasswordFile
+        ConnectTimeoutSeconds = $ConnectTimeoutSeconds; TransferTimeoutSeconds = $TransferTimeoutSeconds; Retries = $Retries
     }
 }
 
-function Invoke-SessionSync {
+function Invoke-SessionSync([switch] $AtStartup) {
     if ([string]::IsNullOrWhiteSpace($ICloudDatabase)) { $script:ICloudDatabase = '' }
     else { $script:ICloudDatabase = Get-LocalPath $ICloudDatabase }
     $script:comparisonFile = $null
@@ -719,13 +640,13 @@ function Invoke-SessionSync {
         $script:baselineHash = $pending.BaselineHash
         $script:initialLocalHash = $pending.InitialLocalHash
         if ($pending.PSObject.Properties.Name -contains 'ComparisonFile' -and $pending.ComparisonFile) {
-            # The real Windows Desktop can be redirected to a network share.
+            # Keep pending comparisons from older Desktop-based installations valid.
             $comparisonPath = [System.IO.Path]::GetFullPath([string] $pending.ComparisonFile)
-            if (-not $script:desktopDirectory) { throw (New-AppError 'DesktopMissing') }
-            $desktopPath = [System.IO.Path]::GetFullPath($script:desktopDirectory).TrimEnd([char[]] @('\', '/'))
+            $allowedFolders = @(Join-Path (Get-BackupFolder) 'Merge')
+            if ($script:desktopDirectory) { $allowedFolders += $script:desktopDirectory }
             $vaultName = [regex]::Escape([System.IO.Path]::GetFileNameWithoutExtension($LocalDatabase))
             $copyName = [System.IO.Path]::GetFileName($comparisonPath)
-            if ($comparisonPath.Contains('"') -or [System.IO.Path]::GetDirectoryName($comparisonPath) -ne $desktopPath -or
+            if ($comparisonPath.Contains('"') -or [System.IO.Path]::GetDirectoryName($comparisonPath) -notin $allowedFolders -or
                 $copyName -notmatch "^$vaultName-(?:MERGE|CONFLICT-(?:local|remote)-[0-9]{8}-[0-9]{9})-[a-f0-9]{32}\.kdbx$" -or
                 $comparisonPath -in @($LocalDatabase, $ICloudDatabase)) {
                 throw (New-AppError 'ComparisonPathInvalid')
@@ -742,55 +663,84 @@ function Invoke-SessionSync {
     else {
         $script:baselineHash = $null
         $script:initialLocalHash = $null
-        if (Test-Path -LiteralPath $LocalDatabase -PathType Leaf) {
-            $snapshot = New-DatabaseSnapshot $LocalDatabase
-            try { $script:initialLocalHash = (Get-DatabaseState $snapshot).Hash }
-            finally { Remove-Item -LiteralPath $snapshot -Force }
-        }
+
     }
     [void] [System.IO.Directory]::CreateDirectory((Split-Path -Parent $LocalDatabase))
     Write-PendingSession
     Initialize-Sync
-    Sync-AllCopies
+    Sync-AllCopies -AtStartup:$AtStartup
+}
+
+function Set-KeePassWindowIcon {
+    param([Diagnostics.Process] $Process)
+    $path = Join-Path (Split-Path -Parent $PSScriptRoot) 'KeePassSync.ico'
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -Namespace KeePassSync -Name Window -MemberDefinition @'
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr kind,
+        IntPtr icon, uint flags, uint timeout, out IntPtr result);
+'@
+    # A minimized startup may have no visible main window.
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        if ($Process.WaitForExit(200)) { return }
+        $Process.Refresh()
+        $window = $Process.MainWindowHandle
+        if ($window -eq [IntPtr]::Zero) { continue }
+        $icon = [Drawing.Icon]::new($path, 32, 32)
+        $previous = [IntPtr]::Zero
+        # WM_SETICON only affects this instance. KeePassXC owns the previous icons.
+        foreach ($kind in 1, 0) {
+            [void] [KeePassSync.Window]::SendMessageTimeout($window, 0x80, [IntPtr]$kind, $icon.Handle, 2, 1000, [ref]$previous)
+        }
+        return $icon
+    }
 }
 
 function Open-KeePassAndWait {
     # Wait for the process to exit, rather than watching only its visible window.
     # KeePassXC must quit completely. Minimizing to its tray icon does not count.
     Assert-KeePassClosed
-    Write-Log "Opening local database: $LocalDatabase"
+    Write-Log 'Opening local database.'
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $KeePassExe
     $startInfo.ArgumentList.Add($LocalDatabase)
-    if ($script:comparisonFile -and (Test-Path -LiteralPath $script:comparisonFile -PathType Leaf)) {
-        Assert-DatabaseFile $script:comparisonFile
-        $startInfo.ArgumentList.Add($script:comparisonFile)
-    }
     $startInfo.UseShellExecute = $false
     $process = [System.Diagnostics.Process]::Start($startInfo)
+    $windowIcon = $null
     try {
         Write-Log "Waiting for KeePassXC (PID $($process.Id)) to exit completely."
+        try { $windowIcon = Set-KeePassWindowIcon $process }
+        catch { Write-SyncError 'Window icon' $_.Exception }
         $process.WaitForExit()
-        Write-Log "KeePassXC exited with code $($process.ExitCode)."
+        $code = '{0} (0x{0:X8})' -f $process.ExitCode
+        Write-Log "KeePassXC exited with code $code."
         if ($process.ExitCode -ne 0) {
-            throw (New-AppError 'KeePassExitFailed' @($process.ExitCode))
+            throw (New-AppError 'KeePassExitFailed' @($code))
         }
     }
-    finally { $process.Dispose() }
+    finally {
+        if ($windowIcon) { $windowIcon.Dispose() }
+        $process.Dispose()
+    }
     Assert-KeePassClosed
+}
+
+function Show-PendingConflict {
+    Write-Log 'Comparison pending.'
+    $notice = Get-Text 'ComparisonPending' @($script:comparisonFile, [IO.Path]::GetFileName($script:comparisonFile))
+    Show-ConflictDialog $notice $MergeGuideUrl
 }
 
 function Invoke-KeePassSession {
     # 1. Sync before opening. Offer the local offline copy only when this attempt fails.
     $startResult = $null
-    try { $startResult = Invoke-SessionSync }
+    try { $startResult = Invoke-SessionSync -AtStartup }
     catch {
-        $message = $_.Exception.Message
-        Write-Log "Start sync failed: $message"
+        Write-SyncError 'Startup' $_.Exception
         if ($script:comparisonFile) {
             throw (New-AppError 'ComparisonRefreshFailed' @((Get-UserError $_.Exception), $script:comparisonFile))
         }
-        if ($RetryUpload -or $_.Exception.Data.Contains('KeePassSyncConflict')) { throw }
+        if ($RetryUpload) { throw }
         if (-not (Test-Path -LiteralPath $LocalDatabase -PathType Leaf) -or
             (Get-Item -LiteralPath $LocalDatabase).Length -eq 0) {
             throw (New-AppError 'StartupFailed' @($_.Exception))
@@ -802,9 +752,10 @@ function Invoke-KeePassSession {
         }
         Write-Log 'User confirmed opening the local database offline.'
     }
+    if ($startResult -in 'Cancelled', 'AwaitingConfirmation') { return 2 }
     if ($RetryUpload) {
         if ($startResult -eq 'Conflict') {
-            Write-Log (Get-Text 'ComparisonPending' @($script:comparisonFile))
+            Show-PendingConflict
             return 2
         }
         return 0
@@ -814,20 +765,41 @@ function Invoke-KeePassSession {
         Write-PendingSession
     }
     # 2. Let the user edit the local database while the wrapper waits for KeePassXC to exit.
-    if ($script:comparisonFile -and (Test-Path -LiteralPath $script:comparisonFile -PathType Leaf)) {
-        Show-ConflictDialog (Get-Text 'ComparisonNotice' @($LocalDatabase, $script:comparisonFile))
+    if ($startResult -eq 'Conflict') {
+        $reviewedRemote = $script:comparisonHash
+        $notice = Get-Text 'ComparisonNotice' @($LocalDatabase, $script:comparisonFile, [IO.Path]::GetFileName($script:comparisonFile))
+        Show-ConflictDialog $notice $MergeGuideUrl
     }
-    Open-KeePassAndWait
+    elseif ($startResult -in 'None', 'LocalCreated', 'RemoteCreated', 'Pull') {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void] [Windows.Forms.MessageBox]::Show(
+            (Get-Text "Sync$startResult" @($LocalDatabase, $RemoteFile)), 'KeePass Sync', 'OK', 'Information'
+        )
+    }
+    try { Open-KeePassAndWait }
+    catch {
+        $failure = $_
+        [IO.File]::WriteAllText("$pendingFile.recovery", [DateTime]::UtcNow.ToString('o'))
+        try {
+            $saved = New-DatabaseSnapshot $LocalDatabase
+            try { Save-DatabaseBackup $saved local } finally { [IO.File]::Delete($saved) }
+        } catch { Write-SyncError 'Recovery' $_.Exception }
+        throw $failure
+    }
     # 3. Refresh an unresolved merge after exit, or resume normal sync.
     try {
-        if ((Invoke-SessionSync) -eq 'Conflict') {
-            Write-Log (Get-Text 'ComparisonPending' @($script:comparisonFile))
+        $endResult = Invoke-SessionSync
+        if ($endResult -in 'Cancelled', 'AwaitingConfirmation') { return 2 }
+        if ($endResult -eq 'Conflict') {
+            if ($startResult -ne 'Conflict' -or $reviewedRemote -ne $script:comparisonHash) {
+                Show-PendingConflict
+            }
             return 2
         }
     }
     catch {
         $failure = New-AppError 'ExitSyncFailed' @($_.Exception)
-        Write-Log "Exit sync failed: $($failure.Message)"
+        Write-SyncError 'Exit' $_.Exception
         if (Show-Failure -Message (Get-UserError $failure)) { return 2 }
         return 1
     }
@@ -839,7 +811,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 $mutex = $null
 $ownsMutex = $false
 $exitCode = 0
-$script:configPassword = $null
+$script:connection = $null
 $script:baselineHash = $null
 $script:initialLocalHash = $null
 $script:comparisonFile = $null
@@ -851,10 +823,11 @@ try {
     $LogFile = Get-LocalPath $LogFile
     [void] [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($LogFile))
     Write-Log "Starting wrapper (PID $PID)."
-    if ($SkipCertificateCheck) { Write-Warning (Get-Text 'UnsafeTLS') }
 
-    # A second session could overwrite local edits: allow only one wrapper across the host.
-    $mutex = [System.Threading.Mutex]::new($false, 'Global\KeePassXC-Rclone-Wrapper')
+
+    # A second session could overwrite local edits: allow one wrapper per Windows user.
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $mutex = [System.Threading.Mutex]::new($false, "Global\KeePassXC-Rclone-Wrapper-$sid")
     try { $ownsMutex = $mutex.WaitOne(0) }
     catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (-not $ownsMutex) { throw (New-AppError 'WrapperRunning') }
@@ -865,26 +838,50 @@ try {
         throw (New-AppError 'KeePassMissing' @($KeePassExe))
     }
     Assert-KeePassClosed
-    $pendingFile = "$LocalDatabase.pending-upload.json"
+    $folder = Get-BackupFolder
+    [void] [IO.Directory]::CreateDirectory($folder)
+    $pendingFile = Join-Path $folder 'state.json'
+    $legacy = "$LocalDatabase.pending-upload.json"
+    if (-not [IO.File]::Exists($pendingFile) -and [IO.File]::Exists($legacy)) {
+        $old = Get-Content -LiteralPath $legacy -Raw | ConvertFrom-Json
+        if ($old.LocalDatabase -ne $LocalDatabase) { throw (New-AppError 'PendingTargets') }
+        if ($old.RemoteFile -ceq $RemoteFile) {
+            [IO.File]::Copy($legacy, $pendingFile)
+        } elseif ($RetryUpload -or -not (Confirm-SyncAction 'ConfirmMigration')) {
+            $exitCode = 2
+            exit $exitCode
+        }
+    }
+    if ([IO.File]::Exists("$pendingFile.recovery")) {
+        if ($RetryUpload -or -not (Confirm-SyncAction 'ConfirmRecovery')) {
+            $exitCode = 2
+            exit $exitCode
+        }
+    }
+    $work = Join-Path $folder 'Work'
+    if (Test-Path -LiteralPath $work -PathType Container) {
+        Get-ChildItem -LiteralPath $work -File |
+            Where-Object { $_.Name -match '^(local|remote)-[a-f0-9]{32}\.kdbx$' -and $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-1) } |
+            Remove-Item -Force
+    }
     $exitCode = Invoke-KeePassSession
 }
 catch {
-    $message = $_.Exception.Message
-    try { Write-Log "ERROR: $message" }
+    try { Write-SyncError 'Wrapper' $_.Exception }
     catch { Write-Warning (Get-Text 'LogFailed' @($_.Exception.Message)) }
     Write-Warning (Get-UserError $_.Exception)
     $exitCode = if (Show-Failure -Message (Get-UserError $_.Exception)) { 2 } else { 1 }
 }
 finally {
-    # Release the optional password and mutex even after a failure.
+    # Release the mutex even after a failure.
     try { Write-Log "Wrapper finished (exit $exitCode)." }
     catch { Write-Warning (Get-Text 'LogFailed' @($_.Exception.Message)) }
-    if ($script:configPassword -is [System.Security.SecureString]) { $script:configPassword.Dispose() }
+
+    if ($ownsMutex) { $mutex.ReleaseMutex() }
+    if ($null -ne $mutex) { $mutex.Dispose() }
     if ($PauseOnExit) {
         try { $null = Read-Host (Get-Text 'PausePrompt' @($exitCode)) }
         catch { Write-Warning (Get-Text 'PauseFailed') }
     }
-    if ($ownsMutex) { $mutex.ReleaseMutex() }
-    if ($null -ne $mutex) { $mutex.Dispose() }
 }
 exit $exitCode

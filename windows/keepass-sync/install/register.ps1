@@ -1,64 +1,93 @@
 ﻿#Requires -Version 7.4
 <#
 .SYNOPSIS
-Registers KeePass Sync and creates a launcher shortcut in the project folder.
+Registers KeePass Sync and creates a launcher shortcut in the user Start menu.
 .DESCRIPTION
 Run from the final installation folder. Then select KeePass Sync for .kdbx in
 Windows Settings > Apps > Default apps. No admin rights or UserChoice edits.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string] $Config = (Join-Path (Split-Path -Parent $PSScriptRoot) 'config.json')
+    [switch] $Desktop,
+    [string] $SettingsFile,
+    [switch] $CommitConfig,
+    [switch] $ShortcutOnly,
+    [string] $Config = (Join-Path $env:LOCALAPPDATA 'KeePassSync\config.json')
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Registration requires Windows.' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $projectRoot 'scripts/helper.ps1')
-$data = Read-JsonConfig $Config
+. (Join-Path $PSScriptRoot 'helper.ps1')
+if ($CommitConfig -and -not $SettingsFile) { throw 'Missing staged settings.' }
+if (-not $SettingsFile) { $SettingsFile = $Config }
+$data = Read-JsonConfig $SettingsFile
+$Config = [IO.Path]::GetFullPath($Config)
 $parameters = Get-SyncParameters $data
 $KeePassExe = $parameters.KeePassExe
 $launcher = Join-Path $projectRoot 'launcher.ps1'
+$silentLauncher = Join-Path $PSScriptRoot 'launcher.vbs'
 $wrapper = Join-Path $projectRoot 'scripts/sync.ps1'
 $iconPath = Join-Path $projectRoot 'KeePassSync.ico'
-foreach ($path in @($launcher, $wrapper, $KeePassExe, $iconPath)) {
+foreach ($path in @($launcher, $silentLauncher, $wrapper, $KeePassExe, $iconPath, $SettingsFile)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "File not found: $path" }
     if ($path.Contains('"') -or $path.Contains("`r") -or $path.Contains("`n")) { throw 'Invalid path.' }
 }
-$hostExe = Join-Path $PSHOME 'pwsh.exe'
-$launcherArguments = '-NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{0}" -Config "{1}"' -f $launcher, $data.File
-$command = '"{0}" {1} -Database "%1"' -f $hostExe, $launcherArguments
+if ($Config -match '["\r\n]') { throw 'Invalid config path.' }
+$wscript = Join-Path $env:WINDIR 'System32\wscript.exe'
+$launcherArguments = '"{0}"' -f $silentLauncher
+$command = '"{0}" //B //NoLogo "{1}" "%1"' -f $wscript, $silentLauncher
 $icon = '"{0}",0' -f $iconPath
-$shortcutPath = Join-Path $projectRoot 'KeePass Sync.lnk'
+$shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'KeePass Sync.lnk'
 $classes = 'HKCU:\Software\Classes'
 $programId = 'KeePassSync.Database'
-$capabilities = 'HKCU:\Software\KeePassSync\Capabilities'
-if ($PSCmdlet.ShouldProcess('KeePass Sync', 'Register .kdbx support for the current user and create the launcher shortcut')) {
-    [void] (New-Item -Path "$classes\$programId\shell\open\command" -Force)
-    Set-Item -LiteralPath "$classes\$programId" -Value 'KeePass Sync database'
-    Set-Item -LiteralPath "$classes\$programId\shell\open\command" -Value $command
-    [void] (New-Item -Path "$classes\$programId\Application" -Force)
-    [void] (New-ItemProperty -LiteralPath "$classes\$programId\Application" -Name ApplicationName -PropertyType String -Value 'KeePass Sync' -Force)
-    [void] (New-Item -Path "$classes\$programId\DefaultIcon" -Force)
-    Set-Item -LiteralPath "$classes\$programId\DefaultIcon" -Value $icon
-    [void] (New-Item -Path "$classes\.kdbx\OpenWithProgids" -Force)
-    [void] (New-ItemProperty -LiteralPath "$classes\.kdbx\OpenWithProgids" -Name $programId -PropertyType String -Value '' -Force)
-    [void] (New-Item -Path "$capabilities\FileAssociations" -Force)
-    [void] (New-ItemProperty -LiteralPath $capabilities -Name ApplicationName -PropertyType String -Value 'KeePass Sync' -Force)
-    [void] (New-ItemProperty -LiteralPath $capabilities -Name ApplicationDescription -PropertyType String -Value 'KeePassXC with WebDAV sync before opening and after quitting.' -Force)
-    [void] (New-ItemProperty -LiteralPath $capabilities -Name ApplicationIcon -PropertyType String -Value $icon -Force)
-    [void] (New-ItemProperty -LiteralPath "$capabilities\FileAssociations" -Name '.kdbx' -PropertyType String -Value $programId -Force)
-    [void] (New-Item -Path 'HKCU:\Software\RegisteredApplications' -Force)
-    [void] (New-ItemProperty -LiteralPath 'HKCU:\Software\RegisteredApplications' -Name KeePassSync -PropertyType String -Value 'Software\KeePassSync\Capabilities' -Force)
-    $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = $hostExe
-    $shortcut.Arguments = $launcherArguments
-    $shortcut.WorkingDirectory = $projectRoot
-    $shortcut.IconLocation = "$iconPath,0"
-    $shortcut.Save()
-    Write-Host "Created launcher shortcut: $shortcutPath"
-    Write-Host 'Registered KeePass Sync. Open Windows Settings > Apps > Default apps.'
-    Write-Host 'Search for .kdbx and select KeePass Sync. Then double-click your configured local vault to test.'
-    Write-Host 'Only the database configured in config.json is synced. Other .kdbx files open directly in KeePassXC.'
+$existing = Get-Item -LiteralPath "$classes\$programId\shell\open\command" -ErrorAction SilentlyContinue
+if (-not $ShortcutOnly -and $existing -and $existing.GetValue('') -notmatch [regex]::Escape('"' + $silentLauncher + '"') -and
+    $existing.GetValue('') -notmatch [regex]::Escape('"' + $launcher + '"')) {
+    throw 'Another installation owns this registration. Unregister it from its own folder first.'
+}
+if (-not $PSCmdlet.ShouldProcess($projectRoot, 'Create KeePass Sync shortcuts and requested file association')) { return }
+if (-not $ShortcutOnly) {
+    $registered = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\RegisteredApplications' -Name KeePassSync -ErrorAction SilentlyContinue
+    if ($registered -and $registered -ne 'Software\KeePassSync\Capabilities') { throw 'The name KeePassSync is already registered.' }
+    $backup = Join-Path $env:LOCALAPPDATA "KeePassSync\Registry\$([guid]::NewGuid())"
+    [void] [IO.Directory]::CreateDirectory($backup)
+    foreach ($key in 'Software\RegisteredApplications','Software\Classes\.kdbx\OpenWithProgids') {
+        if (Test-Path -LiteralPath "HKCU:\$key") {
+            $file = Join-Path $backup "$(Split-Path -Leaf $key).reg"
+            & "$env:SystemRoot\System32\reg.exe" export "HKCU\$key" $file | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Registry backup failed for $key" }
+        }
+    }
+}
+
+$shell = New-Object -ComObject WScript.Shell
+$links = @($shortcutPath)
+if ($Desktop) {
+    $links += Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'KeePass Sync.lnk'
+}
+foreach ($link in $links) {
+    if (-not [IO.File]::Exists($link)) { continue }
+    $arguments = $shell.CreateShortcut($link).Arguments
+    if ($arguments -notmatch [regex]::Escape('"' + $launcher + '"') -and
+        $arguments -notmatch [regex]::Escape('"' + $silentLauncher + '"')) { throw "Unrelated shortcut already exists at $link" }
+}
+$entries = if (-not $ShortcutOnly) { Get-RegistrationValues $command $icon }
+$files = @($links)
+if ($CommitConfig) { $files += $Config }
+Invoke-SetupTransaction ([Microsoft.Win32.Registry]::CurrentUser) $entries $files {
+    foreach ($link in $links) {
+        $shortcut = $shell.CreateShortcut($link)
+        $shortcut.TargetPath = $wscript
+        $shortcut.Arguments = $launcherArguments
+        $shortcut.WorkingDirectory = $projectRoot
+        $shortcut.IconLocation = "$iconPath,0"
+        $shortcut.Save()
+    }
+    if ($CommitConfig) { Save-SetupConfig $SettingsFile $Config }
+}
+if (-not $ShortcutOnly) {
+    try { Update-AssociationCache }
+    catch { Write-Warning 'Restart Explorer to refresh file associations.' }
 }

@@ -1,13 +1,15 @@
 {
   "Language": "de",
-  "ShowConsole": true,
-  "RemoteFile": "webdavtest:/keepass/vault.kdbx",
+  "ShowConsole": false,
+  "RemoteFile": "webdav:/keepass/vault.kdbx",
   "MergeGuideUrl": "https://support.keepassium.com/de/kb/database-merge/",
   "LocalDatabase": "%USERPROFILE%\\Documents\\KeePass\\vault.kdbx",
   "ICloudDatabase": "",
   "KeePassExe": "%ProgramFiles%\\KeePassXC\\KeePassXC.exe",
-  "RcloneExe": "C:\\Tools\\rclone\\rclone.exe",
-  "RcloneConfig": "%APPDATA%\\rclone\\rclone.conf",
+  "RcloneExe": "rclone.exe",
+  "RcloneConfig": "",
   "RclonePasswordFile": "",
-  "SkipCertificateCheck": true
+  "Retries": 3,
+  "ConnectTimeoutSeconds": 15,
+  "TransferTimeoutSeconds": 60
 }

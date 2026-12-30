@@ -2,11 +2,19 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)][string] $Database,
-    [string] $Config = (Join-Path $PSScriptRoot 'config.json'),
+    [string] $Config = (Join-Path $env:LOCALAPPDATA 'KeePassSync\config.json'),
     [switch] $ValidateOnly,
     [switch] $RetryUpload
 )
 $ErrorActionPreference = 'Stop'
+try {
+    . (Join-Path $PSScriptRoot 'install/integrity.ps1')
+    Assert-Package $PSScriptRoot
+} catch {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void] [Windows.Forms.MessageBox]::Show("Signaturprüfung fehlgeschlagen. KeePass Sync wurde gestoppt.`n$($_.Exception.Message)", 'KeePass Sync', 'OK', 'Error')
+    exit 1
+}
 . (Join-Path $PSScriptRoot 'scripts/helper.ps1')
 
 
@@ -46,7 +54,13 @@ try {
     $visible = Get-ConfigFlag $data.Settings 'ShowConsole'
     if ($visible) { $arguments += '-PauseOnExit' }
     $result = Start-ScriptProcess (Join-Path $PSScriptRoot 'scripts/sync.ps1') $arguments $visible
-    if ($result -notin @(0, 2)) { throw (New-AppError 'LauncherFailed' @($result, $parameters.LogFile)) }
+    if ($result -notin @(0, 2)) {
+        $code = '{0} (0x{0:X8})' -f $result
+        try {
+            Add-Content -LiteralPath $parameters.LogFile -Value "$(Get-Date -Format o) pwsh.exe (sync.ps1) exited with code $code." -ErrorAction Stop
+        } catch { Write-Warning $_.Exception.Message }
+        throw (New-AppError 'LauncherFailed' @($code, $parameters.LogFile))
+    }
     exit $result
 }
 catch {
