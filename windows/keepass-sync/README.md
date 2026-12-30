@@ -10,14 +10,10 @@ This is a small powershell wrapper script, that syncs before opening and after c
 
 1. Close KeePassXC. Review the source before running it. For a trusted ZIP
    marked as downloaded, unblock the ZIP in Properties before extracting.
-2. Run `install\install.cmd` as your normal user. For an unsigned first install,
-   review the listed files and type `SIGN` to sign them locally. Approve
-   UAC to install the shared package in `%ProgramFiles%\KeePass Sync`.
-   User setup runs under the original account. Setup offers missing PowerShell
-   7.4+ (machine install), KeePassXC and rclone via WinGet. Setup checks
-   `%ProgramFiles%\PowerShell\7` and versioned `7.*` folders. A failed
-   version check stops setup. If only a per-user copy exists, setup asks
-   before installing a shared copy. The shortcut needs
+2. Run `install\install.cmd` as your normal user. The package installs under
+   `%LOCALAPPDATA%\KeePassSync\App`. If PowerShell 7.4+ is missing, WinGet
+   offers to install it for your account. KeePassXC and rclone can also be
+   installed with WinGet. No administrator rights are needed. The shortcut needs
    Windows Script Host with VBScript. No permanent policy change is made.
 3. Choose the local file and your rclone path, e.g. `webdav:/keepass/vault.kdbx`.
    Use **rclone config** to create a WebDAV remote if needed. Leave the config
@@ -31,11 +27,9 @@ This is a small powershell wrapper script, that syncs before opening and after c
 5. Start **KeePass Sync.lnk**. If you selected registration, choose KeePass Sync
    for .kdbx in Windows Default apps. You can also use the shortcut alone.
 
-Each additional user runs `%ProgramFiles%\KeePass Sync\install\install.cmd`
-once without elevation. This also edits existing settings. Each user gets
-a Start menu link and optionally a Desktop link and per-user file association.
-Keep local vaults separate. Never edit the same remote from two accounts
-at once. The wrapper lock is per user and does not coordinate remote writes.
+Each Windows user installs a separate copy under their profile and gets
+separate settings, shortcuts and file association. Keep local vaults separate.
+Avoid editing the same remote from two accounts at once.
 
 Unchecking the registration or Desktop option skips that action during setup. Use uninstall
 to remove an existing registration.
@@ -57,16 +51,16 @@ private key stays in the signing account's Windows CNG key store. Only the
 public key and signature are installed. No Windows root certificate is added.
 This is package signing, not PowerShell Authenticode. It does not satisfy
 an AllSigned policy. The initial download and bootstrap must be trusted.
-Verification depends on Program Files permissions. It cannot protect against
-an administrator replacing the verifier, a hijacked shortcut or malicious
-programs running as you. Your editable config and third-party tools are
-outside the signed package.
+The installed files are writable by your account. Verification detects
+accidental changes and changes that do not also replace the verifier and
+signature. It cannot protect against malicious programs running as you.
+Your editable config and third-party tools are outside the signed package.
 
 For a wrapper update, close all sessions and use a reviewed source tree.
 Run `pwsh -NoProfile -File .\install\sign.ps1` on the original signing
 account and machine, then run `install\install.cmd`. An invalid signature
 stops setup. A different signing key requires a new installation. If the
-private key is lost, remove the shared package first and review the new
+private key is lost, remove the installed package first and review the new
 source before signing it again. Other accounts only need the installed files.
 
 ### Existing installations
@@ -103,8 +97,8 @@ winget upgrade --id Microsoft.PowerShell --exact --source winget
 
 Setup installs missing dependencies on request. Existing versions stay in place
 if compatible. WinGet updates these packages separately from the wrapper.
-Use machine-wide PowerShell 7 under Program Files. If a custom installation
-moves outside the standard paths, rerun setup and select the new executable.
+PowerShell 7 can be installed for your user. For a custom location, add it to
+PATH and rerun setup.
 
 ## Sync and recovery
 
@@ -135,8 +129,8 @@ moves outside the standard paths, rerun setup and select the new executable.
 
 ## Data locations
 
-Shared scripts live under `%ProgramFiles%\KeePass Sync`. User-specific files
-including config.json and its previous versions live under `%LOCALAPPDATA%\KeePassSync`:
+Program files live under `%LOCALAPPDATA%\KeePassSync\App`. Config and
+user data live under `%LOCALAPPDATA%\KeePassSync`:
 
 - `Config` holds DPAPI files for rclone and may contain older WebDAV logins.
 - `Backups` holds ten versions per vault by default, state.json, the Merge
@@ -152,17 +146,8 @@ Quit KeePassXC and wait for sync to finish. If KeePass Sync is your default
 `install\uninstall.cmd` from the installed folder and confirm. To preview
 the operation use `.\install\uninstall.ps1 -WhatIf` in PowerShell 7.
 
-This removes only that account's registration and shortcuts. It keeps
-vaults, credentials, config, state, logs and backups. Once all users have
-unregistered and closed the app, an administrator can remove shared files
-from an elevated PowerShell 7 window outside the installation directory.
-
-```powershell
-& "$env:ProgramFiles\KeePass Sync\install\deploy.ps1" -RemoveShared
-```
-
-Type `REMOVE` to confirm. The signing key remains in the original user's
-key store. Unrelated files are retained.
+This removes the installed program, that user's registration and shortcuts.
+Config, credentials, vaults, state, logs and backups are kept.
 
 ## Checking older registrations
 

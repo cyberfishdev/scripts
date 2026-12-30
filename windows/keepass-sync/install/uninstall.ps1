@@ -6,14 +6,14 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run this uninstaller on Windows.' }
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$shared = $projectRoot -eq (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'KeePass Sync')
-if ($shared) {
+$installed = $projectRoot -eq (Join-Path $env:LOCALAPPDATA 'KeePassSync\App')
+if ($installed) {
     . (Join-Path $PSScriptRoot 'integrity.ps1')
     Assert-Package $projectRoot
 }
 . (Join-Path $PSScriptRoot 'helper.ps1')
 $launcher = Join-Path $projectRoot 'launcher.ps1'
-$silentLauncher = if ($shared) { Join-Path $PSScriptRoot 'launcher.vbs' } else { Join-Path $projectRoot 'launcher.vbs' }
+$silentLauncher = if ($installed) { Join-Path $PSScriptRoot 'launcher.vbs' } else { Join-Path $projectRoot 'launcher.vbs' }
 $launcherArgument = '(?:-File\s+)?"(?:' + [regex]::Escape($launcher) + '|' + [regex]::Escape($silentLauncher) + ')"'
 $classes = 'HKCU:\Software\Classes'
 $programId = 'KeePassSync.Database'
@@ -52,7 +52,7 @@ if ($ownsRegistration) {
 }
 
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-$linkFolder = if ($shared) { [Environment]::GetFolderPath('Programs') } else { $projectRoot }
+$linkFolder = if ($installed) { [Environment]::GetFolderPath('Programs') } else { $projectRoot }
 foreach ($folder in $desktop, $linkFolder) {
     if (-not $folder) { continue }
     $link = Join-Path $folder 'KeePass Sync.lnk'
@@ -63,9 +63,9 @@ foreach ($folder in $desktop, $linkFolder) {
         }
     }
 }
-if (-not $shared -and (Test-Path -LiteralPath $silentLauncher -PathType Leaf)) {
+if (-not $installed -and (Test-Path -LiteralPath $silentLauncher -PathType Leaf)) {
     $source = Get-Content -LiteralPath $silentLauncher -Raw
     if ($source -and $source.Contains('""' + $launcher + '""')) { Remove-Item -LiteralPath $silentLauncher }
 }
-Write-Host 'Shortcuts removed. Program files, settings, credentials and backups were kept.'
-if ($Gui) { [void] [Windows.Forms.MessageBox]::Show('Uninstall complete. Program files and your data were kept.', 'KeePass Sync') }
+Write-Host 'Shortcuts removed. Settings, credentials and backups were kept.'
+if ($Gui) { [void] [Windows.Forms.MessageBox]::Show('Uninstall complete. Settings and your data were kept.', 'KeePass Sync') }

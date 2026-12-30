@@ -3,7 +3,7 @@ Dim shell, files, root, pwsh, command, argument, hosts, folder, candidate
 Set shell = CreateObject("WScript.Shell")
 Set files = CreateObject("Scripting.FileSystemObject")
 root = files.GetParentFolderName(files.GetParentFolderName(WScript.ScriptFullName))
-hosts = files.GetParentFolderName(root) & "\PowerShell"
+hosts = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\Programs\PowerShell"
 Function Supported(path)
     Supported = False
     If files.FileExists(path) Then
@@ -25,7 +25,15 @@ If files.FolderExists(hosts) Then
         End If
     Next
 End If
-If Not files.FileExists(pwsh) Then
+If Not Supported(pwsh) Then
+    candidate = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\Microsoft\WinGet\Links\pwsh.exe"
+    If Supported(candidate) Then pwsh = candidate
+End If
+If Not Supported(pwsh) Then
+    candidate = shell.ExpandEnvironmentStrings("%ProgramFiles%") & "\PowerShell\7\pwsh.exe"
+    If Supported(candidate) Then pwsh = candidate
+End If
+If Not Supported(pwsh) Then
     MsgBox "PowerShell 7 missing. Run install.cmd again.", 48, "KeePass Sync"
     WScript.Quit 1
 End If
