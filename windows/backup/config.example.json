@@ -1,0 +1,11 @@
+{
+  "Language": "de",
+  "Device": "desktop",
+  "Sources": [],
+  "RcloneExe": "C:\\Tools\\rclone\\rclone.exe",
+  "RcloneConfig": "rclone.conf",
+  "KumaUrl": "",
+  "Insecure": false,
+  "Debug": false,
+  "ScheduleIntervalHours": 4
+}

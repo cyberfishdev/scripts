@@ -1,0 +1,4 @@
+/config.json
+/config.json.*.bak
+/config.setup-*.json
+/rclone.conf
