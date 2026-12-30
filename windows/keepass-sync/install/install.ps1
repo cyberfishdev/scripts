@@ -128,10 +128,11 @@ $desktop.Checked = $true
 $register = Add-SetupControl CheckBox 'Register for .kdbx files' 340 422 320
 $register.Checked = $true
 $status = Add-SetupControl Label 'Saving tests the connection without uploading any files.' 16 463 664 52
-$check = Add-SetupControl Button 'Test connection' 16 531 190 38
-$cancel = Add-SetupControl Button 'Cancel' 363 531 145 38
-$save = Add-SetupControl Button 'Save' 520 531 160 38
-$configure = Add-SetupControl Button 'rclone config' 216 531 135 38
+$check = Add-SetupControl Button 'Test connection' 16 531 136 38
+$configure = Add-SetupControl Button 'rclone config' 160 531 120 38
+$cancel = Add-SetupControl Button 'Cancel' 288 531 120 38
+$saveAnyway = Add-SetupControl Button 'Save anyway' 416 531 124 38
+$save = Add-SetupControl Button 'Save' 548 531 132 38
 $configure.Add_Click({
     try {
         $tool = Find-RcloneExe $fields.RcloneExe.Text.Trim()
@@ -149,9 +150,9 @@ $configure.Add_Click({
 $cancel.DialogResult = 'Cancel'
 $form.CancelButton = $cancel
 
-function Invoke-Setup([bool] $SaveChanges) {
+function Invoke-Setup([bool] $SaveChanges, [bool] $SkipConnectionTest = $false, [bool] $SkipRegistration = $false) {
     $createdPasswordFile = $null
-    $save.Enabled = $check.Enabled = $false
+    $save.Enabled = $saveAnyway.Enabled = $check.Enabled = $false
     $form.UseWaitCursor = $true
     $status.Text = 'Checking WebDAV…'
     $status.Refresh()
@@ -168,29 +169,35 @@ function Invoke-Setup([bool] $SaveChanges) {
         $next.RcloneConfig = Resolve-ConfigPath $fields.RcloneConfig.Text.Trim() $userFolder
         $next.RclonePasswordFile = Resolve-ConfigPath $fields.RclonePasswordFile.Text.Trim() $userFolder
         if ($password.TextLength) { $next.RclonePasswordFile = '' }
-        $connection = New-RcloneRemote $next
-        if ($password.TextLength) { $connection.Environment.RCLONE_CONFIG_PASS = $password.Text }
-        $remote = Receive-RcloneFile $connection $temp
-        $status.Text = if ($remote) { 'WebDAV file is readable. Write access was not tested.' }
-                       else { 'Remote file missing. Check the path. The first upload requires confirmation.' }
-        $configPath = $next.RcloneConfig
-        if (-not $configPath) {
-            $location = Invoke-Rclone $connection @('config', 'file')
-            $configPath = ($location.Trim() -split '\r?\n')[-1]
+        $remote = $null
+        $protection = 'Unknown'
+        if (-not $SkipConnectionTest) {
+            $connection = New-RcloneRemote $next
+            if ($password.TextLength) { $connection.Environment.RCLONE_CONFIG_PASS = $password.Text }
+            $remote = Receive-RcloneFile $connection $temp
+            $status.Text = if ($remote) { 'WebDAV file is readable. Write access was not tested.' }
+                           else { 'Remote file missing. Check the path. The first upload requires confirmation.' }
+            $configPath = $next.RcloneConfig
+            if (-not $configPath) {
+                $location = Invoke-Rclone $connection @('config', 'file')
+                $configPath = ($location.Trim() -split '\r?\n')[-1]
+            }
+            $protection = Get-RcloneConfigStatus $configPath
+        } else {
+            $status.Text = 'Connection test skipped. Settings will be saved without checking WebDAV.'
         }
-        $protection = Get-RcloneConfigStatus $configPath
-        if ($password.TextLength -and $protection -ne 'Encrypted') {
+        if ($password.TextLength -and -not $SkipConnectionTest -and $protection -ne 'Encrypted') {
             throw 'Only enter a password for an encrypted rclone.conf. Enable encryption in rclone config.'
         }
-        if ($protection -eq 'Plain') {
+        if (-not $SkipConnectionTest -and $protection -eq 'Plain') {
             $status.Text += ' Warning! rclone.conf is unencrypted.'
             if ($SaveChanges) {
                 $warning = "Anyone who can read the unencrypted rclone.conf can recover your credentials. You can enable encryption in rclone config. Continue anyway?"
                 if ([Windows.Forms.MessageBox]::Show($form, $warning, 'KeePass Sync', 'YesNo', 'Warning', 'Button2') -ne 'Yes') { return }
             }
-        } elseif ($protection -eq 'Encrypted') {
+        } elseif (-not $SkipConnectionTest -and $protection -eq 'Encrypted') {
             $status.Text += ' rclone.conf is encrypted.'
-        } else { $status.Text += ' Encryption status unknown.' }
+        } elseif (-not $SkipConnectionTest) { $status.Text += ' Encryption status unknown.' }
         if (-not $SaveChanges) { return }
         foreach ($key in 'KeePassExe','LocalDatabase','ICloudDatabase') {
             $path = $fields[$key].Text.Trim().Trim('"')
@@ -199,7 +206,7 @@ function Invoke-Setup([bool] $SaveChanges) {
         }
         if ([IO.File]::Exists($next.LocalDatabase)) { Assert-DatabaseFile $next.LocalDatabase }
         if (-not [IO.File]::Exists($next.KeePassExe)) { throw 'Select KeePassXC.exe.' }
-        if (-not $remote -and -not [IO.File]::Exists($next.LocalDatabase)) { throw 'Both the local and remote databases are missing.' }
+        if (-not $SkipConnectionTest -and -not $remote -and -not [IO.File]::Exists($next.LocalDatabase)) { throw 'Both the local and remote databases are missing.' }
         if ($next.ICloudDatabase -and -not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($next.ICloudDatabase))) {
             throw 'The iCloud folder is missing. Clear the field to disable iCloud.'
         }
@@ -212,7 +219,7 @@ function Invoke-Setup([bool] $SaveChanges) {
         }
         $next | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $staged -Encoding utf8
         $null = Get-SyncParameters (Read-JsonConfig $staged)
-        $options = @{ Config = $config; SettingsFile = $staged; CommitConfig = $true; ShortcutOnly = -not $register.Checked; Desktop = $desktop.Checked }
+        $options = @{ Config = $config; SettingsFile = $staged; CommitConfig = $true; ShortcutOnly = $SkipRegistration -or -not $register.Checked; Desktop = $desktop.Checked }
         & (Join-Path $PSScriptRoot 'register.ps1') @options
         $createdPasswordFile = $null
         $password.Clear()
@@ -224,16 +231,17 @@ function Invoke-Setup([bool] $SaveChanges) {
         if ($createdPasswordFile) { [IO.File]::Delete($createdPasswordFile) }
         [IO.File]::Delete($temp)
         [IO.File]::Delete($staged)
-        $save.Enabled = $check.Enabled = $true
+        $save.Enabled = $saveAnyway.Enabled = $check.Enabled = $true
         $form.UseWaitCursor = $false
     }
 }
 $check.Add_Click({ Invoke-Setup $false })
 $save.Add_Click({ Invoke-Setup $true })
+$saveAnyway.Add_Click({ Invoke-Setup $true $true $true })
 try {
     if ($form.ShowDialog() -eq 'OK') {
         [void] [Windows.Forms.MessageBox]::Show("Settings saved. Start KeePass Sync from the Start menu or desktop shortcut.", 'KeePass Sync')
-        if (-not $register.Checked) { return }
+        if ($SkipRegistration -or -not $register.Checked) { return }
         Start-Process 'ms-settings:defaultapps?registeredAppUser=KeePassSync'
     }
 } finally { $form.Dispose() }
